@@ -1,0 +1,184 @@
+import ast
+import hashlib
+import io
+from pathlib import Path
+import re
+import tokenize
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = """
+.gitattributes
+.dockerignore
+.gitignore
+Dockerfile
+README.md
+requirements-pi.txt
+requirements-windows.lock
+requirements.txt
+RoboPilot-Online.cmd
+RoboPilot.cmd
+robopilot-pi.sh
+robopilot/__init__.py
+robopilot/__main__.py
+robopilot/catalog.py
+robopilot/chooser.py
+robopilot/evaluation.py
+robopilot/graph.py
+robopilot/knowledge.py
+robopilot/memory.py
+robopilot/meter.py
+robopilot/model_picker.py
+robopilot/offline.py
+robopilot/openai_responses.py
+robopilot/operations.py
+robopilot/pc_tools.py
+robopilot/pricing.py
+robopilot/privacy.py
+robopilot/profiles.py
+robopilot/providers.py
+robopilot/robot.py
+robopilot/ros_read.py
+robopilot/serial_capture.py
+robopilot/session.py
+robopilot/settings_panel.py
+robopilot/system_tools.py
+robopilot/telemetry.py
+robopilot/tools.py
+robopilot/training.py
+robopilot/transport.py
+robopilot/ui.py
+robopilot/ui.tcss
+tests/__init__.py
+tests/test_catalog.py
+tests/test_chat_connections.py
+tests/test_chooser.py
+tests/test_graph.py
+tests/test_knowledge.py
+tests/test_meter.py
+tests/test_model_picker.py
+tests/test_model_switch.py
+tests/test_operations.py
+tests/test_pc_tools.py
+tests/test_profiles.py
+tests/test_providers.py
+tests/test_robot.py
+tests/test_serial_capture.py
+tests/test_session.py
+tests/test_settings_panel.py
+tests/test_system_tools.py
+tests/test_telemetry.py
+tests/test_training.py
+tests/test_transport.py
+tests/test_ui.py
+knowledge/locomotion.md
+knowledge/operations.md
+knowledge/robot.md
+knowledge/yolo.md
+skills/locomotion.md
+skills/operations.md
+skills/robot.md
+skills/yolo.md
+examples/robot-demo.log
+examples/robot.json
+examples/telemetry.json
+examples/training.json
+examples/training_comparison.json
+docs/DEPLOY.md
+docs/KNOWLEDGE.md
+docs/LOCOMOTION.md
+docs/MODELS.md
+docs/PI.md
+docs/ROBOT.md
+docs/SYSTEM.md
+docs/TELEMETRY.md
+docs/TESTING.md
+docs/USAGE.md
+docs/WALKTHROUGH.md
+docs/chooser.svg
+docs/home.svg
+docs/legs.svg
+docs/picker.svg
+docs/settings.svg
+tools/package_source.py
+""".split()
+SCOPES = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def clean_python(source, filename):
+    tree = ast.parse(source, filename)
+    lines = source.split("\n")
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT:
+            index = token.start[0] - 1
+            lines[index] = lines[index][:token.start[1]].rstrip() or None
+    for node in list(ast.walk(tree)):
+        if not isinstance(node, SCOPES) or ast.get_docstring(node, clean=False) is None:
+            continue
+        doc = node.body.pop(0)
+        for index in range(doc.lineno - 1, doc.end_lineno):
+            lines[index] = None
+        if not node.body and not isinstance(node, ast.Module):
+            lines[doc.lineno - 1] = " " * doc.col_offset + "pass"
+            node.body.append(ast.Pass())
+    code = "\n".join(line for line in lines if line is not None).strip("\n")
+    code = code + "\n" if code else ""
+    if ast.dump(tree) != ast.dump(ast.parse(code, filename)):
+        raise ValueError(f"代码结构发生变化，已停止打包。请检查 {filename}")
+    compile(code, filename, "exec")
+    return code
+
+
+def prepare(name):
+    path = ROOT / name
+    if not path.is_file() or path.resolve() != path or not path.is_relative_to(ROOT) or ".." in path.parts:
+        raise ValueError(f"文件不在源码目录内或不存在。请检查 {name}")
+    source = path.read_text(encoding="utf-8-sig")
+    if name.endswith(".py"):
+        source = clean_python(source, name)
+    elif name.endswith(".sh") or name.startswith("requirements") or name == ".dockerignore":
+        source = re.sub(r"(?m)^#(?!\!).*(?:\n|$)", "", source)
+    elif name.endswith(".cmd"):
+        source = source.replace("\n", "\r\n")
+    elif name.endswith(".svg"):
+        source = re.sub(r"(?m)^[ \t]+$", "", source)
+    if re.search(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{22,}", source):
+        raise ValueError(f"文件可能包含凭据，已停止打包。请检查 {name}")
+    return source.encode("utf-8")
+
+
+def build():
+    files = {name: prepare(name) for name in FILES}
+    if len(files) != len(FILES):
+        raise ValueError("打包清单有重复路径。")
+    version = re.search(rb'__version__ = "(\d+\.\d+\.\d+)"', files["robopilot/__init__.py"])[1].decode()
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        for name, data in sorted(files.items()):
+            entry = ZipInfo("RoboPilot/" + name)
+            entry.create_system = 3
+            entry.external_attr = (0o100755 if name.endswith(".sh") else 0o100644) << 16
+            archive.writestr(entry, data, compress_type=ZIP_DEFLATED, compresslevel=9)
+    folder = ROOT / "dist"
+    if folder.resolve() != folder:
+        raise ValueError("请使用项目内的 dist 目录。")
+    folder.mkdir(exist_ok=True)
+    output = folder / f"RoboPilot-{version}-source.zip"
+    checksum = output.with_suffix(".zip.sha256")
+    data = buffer.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    for dest, content in ((output, data), (checksum, f"{digest}  {output.name}\n".encode())):
+        if dest.resolve() != dest:
+            raise ValueError("请检查产物路径。")
+        if dest.exists():
+            if dest.read_bytes() != content:
+                raise FileExistsError(f"{dest.name} 已存在且内容不同，请更新版本号后重试。")
+        else:
+            with dest.open("xb") as stream:
+                stream.write(content)
+    print(f"{output.name}  {len(files)} 个文件  SHA-256 {digest}")
+
+
+if __name__ == "__main__":
+    build()

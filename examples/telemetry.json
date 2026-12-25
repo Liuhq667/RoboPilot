@@ -1,0 +1,18 @@
+{
+  "nodes": ["serial_bridge", "motor_driver", "imu_filter", "robot_state_publisher"],
+  "node_count": 4,
+  "logs": {"WARN": 3, "ERROR": 1, "FATAL": 0, "serial": 2, "timeout": 1, "imu": 1},
+  "topics": {
+    "/imu/data": [81, 2000],
+    "/joint_states": [31, 2000],
+    "/diagnostics": [3, 2000],
+    "/rosout": [4, 1800],
+    "/odom": [41, 2000],
+    "/cmd_vel": [0, 0]
+  },
+  "driver": {
+    "serial": "jitter", "baud": 115200, "max_gap_ms": 148,
+    "left": "timeout", "right": "ok", "right_rad_s": 1.25, "imu": "unstable"
+  },
+  "imu": {"gyro_count": 81, "gyro_rms_rad_s": 0.74, "accel_count": 81, "accel_mean_m_s2": 9.92}
+}

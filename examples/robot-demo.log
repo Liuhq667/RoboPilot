@@ -1,0 +1,8 @@
+2026-01-10T09:00:00Z INFO Robot initialization
+2026-01-10T09:00:01Z WARN USB serial disconnected ENODEV
+2026-01-10T09:00:02Z INFO USB serial reconnected
+2026-01-10T09:00:03Z WARN USB serial disconnected ENODEV
+2026-01-10T09:00:04Z ERROR Left wheel feedback timeout ETIMEDOUT
+2026-01-10T09:00:05Z ERROR Left wheel feedback timeout ETIMEDOUT
+2026-01-10T09:00:06Z ERROR IMU invalid sample
+2026-01-10T09:00:07Z ERROR Failed to start robot.service

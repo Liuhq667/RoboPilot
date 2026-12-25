@@ -1,0 +1,276 @@
+from copy import deepcopy
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+from threading import Lock
+
+from .privacy import safe_text
+
+
+SOURCES = {"demo": "模拟故障", "healthy": "模拟正常",
+           "file": "本地日志文件", "host": "Linux 主机"}
+DEMO = Path(__file__).resolve().parents[1] / "examples" / "robot-demo.log"
+HEALTHY = ("2026-01-10T09:00:00Z INFO Started robot.service\n"
+           "2026-01-10T09:00:01Z INFO Robot ready")
+MAX_BYTES = 64 * 1024
+MAX_LINES = 120
+
+RULES = [
+    ("USB 串口断连", r"(?:usb[ _-]?(?:serial|串口)|ttyusb|ttyacm).{0,72}(?:disconnect|detach|断开|掉线|断连)",
+     "比对断连和重连时间，核对 USB 枚举、供电告警与串口映射。"),
+    ("USB 设备断连", r"usb.{0,72}(?:disconnect|detach|断开|掉线|断连)",
+     "请核对具体 USB 设备，单条断连记录无法确定设备类型。"),
+    ("USB 串口重连", r"(?:usb[ _-]?(?:serial|串口)|ttyusb|ttyacm).{0,72}(?:reconnect|重连)",
+     "核对重连前后设备映射是否改变。"),
+    ("左轮反馈超时", r"(?:left[ _-]?wheel|左轮).{0,64}(?:timeout|timed out|超时)",
+     "对照同一时段右轮反馈、串口重连和左轮通信记录。"),
+    ("右轮反馈超时", r"(?:right[ _-]?wheel|右轮).{0,64}(?:timeout|timed out|超时)",
+     "对照同一时段左轮反馈与总线通信记录。"),
+    ("IMU 数据异常", r"(?<![a-z])imu(?![a-z]).{0,64}(?:invalid|nan\b|stale|timeout|error|fail|异常|超时|丢失)",
+     "核对 IMU 采样间隔、时间戳和异常值出现时间。"),
+    ("服务启动失败", r"failed to start|start request repeated too quickly|服务启动失败",
+     "核对服务状态、退出原因和更早的依赖错误。"),
+    ("服务异常退出", r"main process exited|failed with result|服务异常退出",
+     "核对退出状态及上一次启动记录。"),
+    ("内存压力", r"out of memory|oom[- ]kill|内存不足|内存溢出",
+     "比较当时的内存记录和 OOM 日志，当前余量不能还原故障现场。"),
+    ("磁盘空间不足", r"no space left|enospc|磁盘空间不足",
+     "核对故障时目标文件系统的剩余空间与 inode。"),
+    ("权限不足", r"permission denied|permissionerror|access denied|eacces|拒绝访问|权限不足",
+     "核对服务运行身份和所需资源的访问权限。"),
+    ("文件或依赖缺失", r"no such file|enoent|filenotfounderror|modulenotfounderror|找不到文件",
+     "核对服务的工作目录、解释器和依赖清单。"),
+    ("设备不可用", r"no such device|enodev|设备不存在|设备不可用",
+     "核对设备枚举记录与预期设备清单。"),
+    ("通信超时", r"\b(?:etimedout|timeout|timeouterror|timed out)\b|通信超时|串口超时",
+     "核对同一时段的连接状态和请求响应间隔。"),
+]
+PATTERNS = [(name, re.compile(pattern, re.I)) for name, pattern, _ in RULES]
+ADVICE = {name: advice for name, _, advice in RULES}
+ADVICE["未分类"] = "请在本地按时间核对原始记录，当前摘要无法识别原因。"
+CODES = re.compile(r"\b(?:EIO|EACCES|ENODEV|ENOENT|ETIMEDOUT|ENOSPC|ECONNRESET|ENOMEM|EPIPE)\b")
+TIME = re.compile(r"^\[?(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d{1,6})?(?:Z|[+-]\d\d:?\d\d)?)")
+CLOCK = re.compile(r"^\[?(?:([A-Z][a-z]{2})\s+(\d\d?)\s+)?(\d\d):(\d\d):(\d\d)\b")
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+ERROR = re.compile(r"\b(?:err|[a-z]{0,32}error|fatal|critical|failed|panic|exception|traceback)\b|报错|错误|失败|严重", re.I)
+WARN = re.compile(r"\bwarn(?:ing)?\b|警告|告警", re.I)
+
+
+def validate_service(name: str) -> str:
+    if (not safe_text(name) or ".." in name or
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(?:@[A-Za-z0-9_.-]{1,40})?\.service", name)):
+        raise ValueError("请指定单个服务名，如 robot.service。")
+    return name
+
+
+def _tail(path):
+    file = Path(path)
+    if (str(file).startswith(("\\\\", "//")) or ":" in str(file)[len(file.drive):]
+            or (file.suffix.lower() not in (".log", ".txt", ".out", ".err", ".jsonl")
+                and file.name not in ("syslog", "messages", "kern.log"))):
+        raise ValueError
+    file = Path(os.path.abspath(file))
+    for part in (*reversed(file.parents), file):
+        info = part.lstat()
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+        raise ValueError
+    with file.open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        if size > MAX_BYTES:
+            stream.seek(-MAX_BYTES - 1, os.SEEK_END)
+            raw = stream.read(MAX_BYTES + 1).partition(b"\n")[2]
+        else:
+            stream.seek(0)
+            raw = stream.read(MAX_BYTES)
+    if not raw or b"\0" in raw:
+        raise ValueError
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+def _run(args):
+    if sys.platform != "linux":
+        raise OSError
+    result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, check=True, timeout=4,
+                            env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
+    if len(result.stdout) > 1024 * 1024:
+        raise ValueError
+    return result.stdout.decode("utf-8", errors="replace")
+
+
+def _timestamp(value):
+    if isinstance(value, str) and (found := TIME.match(value)):
+        try:
+            stamp = datetime.fromisoformat(found[1])
+            if stamp.tzinfo:
+                stamp = stamp.astimezone(timezone.utc)
+            return stamp.isoformat(timespec="seconds").replace("+00:00", "Z")
+        except (ValueError, OverflowError):
+            pass
+    if isinstance(value, str) and (found := CLOCK.match(value)):
+        try:
+            month = MONTHS.index(found[1]) + 1 if found[1] else 1
+            stamp = datetime(2000, month, int(found[2] or 1), *map(int, found.groups()[2:]))
+            return stamp.strftime("%m-%d %H:%M:%S" if found[1] else "%H:%M:%S")
+        except ValueError:
+            pass
+    return None
+
+
+def _event(line):
+    text, stamp, priority = line, _timestamp(line), ""
+    if line.startswith("{"):
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            row = None
+        if isinstance(row, dict):
+            text = row.get("MESSAGE", row.get("message", ""))
+            text = text if isinstance(text, str) else ""
+            value = row.get("PRIORITY", row.get("level", ""))
+            priority = str(value).lower() if type(value) in (str, int) else ""
+            stamp = _timestamp(row.get("timestamp"))
+            usec = row.get("__REALTIME_TIMESTAMP")
+            if isinstance(usec, str) and re.fullmatch(r"[0-9]{1,16}", usec):
+                stamp = datetime.fromtimestamp(int(usec) // 1_000_000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    text = text[:4096]
+    kind = next((label for label, pattern in PATTERNS if pattern.search(text)), "未分类")
+    code = CODES.search(text)
+    if priority in ("0", "1", "2", "3", "error", "fatal", "critical"):
+        level = "错误"
+    elif priority in ("4", "warning", "warn"):
+        level = "警告"
+    elif ERROR.search(text):
+        level = "错误"
+    elif WARN.search(text):
+        level = "警告"
+    elif kind not in ("未分类", "USB 串口重连") or code:
+        level = "异常线索"
+    else:
+        level = "其他"
+    return {"时间": stamp, "级别": level, "类型": kind, "代码": code[0] if code else None}
+
+
+def _service(text):
+    fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    status = {"active": "活动", "failed": "失败", "inactive": "未运行",
+              "activating": "启动中", "deactivating": "停止中", "reloading": "重新加载中"}
+    state = status.get(fields.get("ActiveState"), "未知")
+    if fields.get("LoadState") == "not-found":
+        return {"状态": "未找到服务"}
+    if state == "活动" and fields.get("SubState") == "running":
+        state = "运行中"
+    data = {"状态": state}
+    result = fields.get("Result")
+    if result in ("exit-code", "timeout", "signal", "watchdog", "oom-kill", "start-limit-hit", "core-dump"):
+        data["最近结果"] = result
+    code = fields.get("ExecMainStatus", "")
+    if result == "exit-code" and re.fullmatch(r"[0-9]{1,3}", code) and int(code) <= 255:
+        data["退出码"] = int(code)
+    return data
+
+
+class SystemTools:
+
+    def __init__(self, source="demo", *, path=None, service="robot.service"):
+        if source not in SOURCES:
+            raise ValueError("未知日志来源。")
+        self.source = source
+        self.path = path
+        self.service = validate_service(service)
+        self._lock = Lock()
+        self._events = None
+        self._order = "原始记录顺序"
+        self._scope = "机器人模拟样例"
+        self._status = None
+
+    def _load(self):
+        if self.source == "host":
+            self._scope = "所选服务最近可见记录"
+            raw = _run(["/usr/bin/journalctl", "--no-pager", "--quiet", f"--unit={self.service}",
+                        f"--lines={MAX_LINES}", "--output=json", "--output-fields=PRIORITY,MESSAGE"])
+        elif self.source == "healthy":
+            raw = HEALTHY
+        else:
+            raw = _tail(DEMO if self.source == "demo" else self.path)
+            if self.source == "file" and Path(os.path.abspath(self.path)) != DEMO:
+                self._scope = "文件尾部"
+        lines = [line for line in raw.splitlines() if line.strip()][-MAX_LINES:]
+        events = [_event(line) for line in lines]
+        stamps = [e["时间"] for e in events]
+        if (events and all(stamp and TIME.match(stamp) for stamp in stamps)
+                and len({stamp.endswith("Z") for stamp in stamps}) == 1):
+            events.sort(key=lambda event: event["时间"])
+            self._order = "时间升序"
+        return events
+
+    def _summary(self, errors_only):
+        with self._lock:
+            if self._events is None:
+                try:
+                    self._events = self._load()
+                except (ValueError, OSError, TypeError, subprocess.SubprocessError):
+                    self._events = []
+            events = self._events
+        data = {"来源": SOURCES[self.source]}
+        if not events:
+            data["错误"] = ("未获得服务日志。仅支持 Linux systemd，请核对服务、权限和日志可见性。"
+                          if self.source == "host" else "未获得日志。请核对本地文本日志及读取权限。")
+            return data
+        data.update({"范围": self._scope,
+                     "顺序": self._order, "记录数": len(events), "警告数": sum(e["级别"] == "警告" for e in events),
+                     "错误数": sum(e["级别"] == "错误" for e in events),
+                     "异常线索数": sum(e["级别"] == "异常线索" for e in events),
+                     "未分类数": sum(e["类型"] == "未分类" for e in events)})
+        if not errors_only:
+            data["事件"] = deepcopy(events[-12:])
+            data["说明"] = "列出最后 12 条以内。时间缺失保留未知，未分类数含普通记录。"
+            return data
+        groups = {}
+        for event in events:
+            if event["级别"] == "其他":
+                continue
+            kind = event["类型"]
+            entry = groups.setdefault(kind, {"类型": kind, "次数": 0, "首次": event["时间"],
+                                             "代码": [], "建议": ADVICE[kind]})
+            entry["次数"] += 1
+            entry["末次"] = event["时间"]
+            if event["代码"] and len(entry["代码"]) < 3 and event["代码"] not in entry["代码"]:
+                entry["代码"].append(event["代码"])
+        data["分类"] = list(groups.values())
+        data["说明"] = "按首次出现归类警告、错误和异常线索。顺序不证明因果，未分类数含普通记录。"
+        return data
+
+    def get_system_logs(self):
+        return self._summary(False)
+
+    def get_error_logs(self):
+        return self._summary(True)
+
+    def get_service_status(self):
+        with self._lock:
+            if self._status is None:
+                if self.source == "host":
+                    try:
+                        props = "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus"
+                        status = _service(_run(["/usr/bin/systemctl", "--no-pager", "--no-ask-password",
+                                                "show", props, "--", self.service]))
+                    except (ValueError, OSError, subprocess.SubprocessError):
+                        status = {"状态": "未知", "错误": "未获得 Linux systemd 服务状态。"}
+                elif self.source == "file":
+                    status = {"状态": "未知", "说明": "历史文件不能证明服务当前状态。"}
+                elif self.source == "demo":
+                    status = {"状态": "失败", "最近结果": "exit-code", "退出码": 1}
+                else:
+                    status = {"状态": "运行中"}
+                self._status = {"来源": SOURCES[self.source], **status}
+            return self._status.copy()

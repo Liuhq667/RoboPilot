@@ -1,0 +1,185 @@
+import argparse
+import sqlite3
+import sys
+
+from .transport import ChatError
+from .providers import PROVIDERS, manage_key, resolve
+from .robot import SOURCES
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ChatError("参数有误，运行 python -m robopilot --help 查看用法。请勿把密钥放进命令行。")
+
+
+def parse(args=None):
+    from .operations import Sources
+    from .telemetry import TOPICS
+    parser = Parser(prog="python -m robopilot", allow_abbrev=False,
+                    description="RoboPilot · 默认离线，默认模拟机器人")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--eval", action="store_true", help="只运行离线评估")
+    mode.add_argument("--key", choices=["set", "delete"], help="管理 Windows 专用凭据，密钥用隐藏输入")
+    mode.add_argument("--live", action="store_true", help="启用云端模型，按用量计费")
+    parser.add_argument("--json", action="store_true", help="与 --eval 配套，输出单行 JSON 验收报告")
+    parser.add_argument("--provider", choices=[*PROVIDERS, "auto", "custom", "menu"],
+                        help="menu 进入聊天并管理 API，auto 检查内置配置，custom 使用自定义服务")
+    parser.add_argument("--base-url", help="自定义服务的 HTTPS Base URL，不能含密钥")
+    parser.add_argument("--model", help="覆盖所选服务的默认模型名")
+    settings = parser.add_argument_group("自定义设置（保存到本机，--stateless 时只在本次有效）")
+    settings.add_argument("--rounds", help="每题模型请求次数，0 不限")
+    settings.add_argument("--calls", help="每题工具次数，0 不限")
+    settings.add_argument("--output-tokens", dest="output", help="每次最大输出 Token")
+    settings.add_argument("--thinking", action=argparse.BooleanOptionalAction, help="开启或关闭当前模型深度思考")
+    settings.add_argument("--budget", help="本机当前连接的每月预算，0 不设限")
+    settings.add_argument("--price", nargs=2, metavar=("INPUT", "OUTPUT"), help="每百万输入、输出 Token 的价格")
+    parser.add_argument("--robot", choices=list(SOURCES), help="关节诊断数据源，默认使用模拟示例")
+    parser.add_argument("--snapshot", help="--robot file 的本地机器人 JSON 快照")
+    parser.add_argument("--training", help="本地训练摘要 JSON，默认内置模拟案例")
+    parser.add_argument("--logs", choices=("demo", "healthy", "host", "file"), help="系统日志来源")
+    parser.add_argument("--log-file", help="本地日志文件，不将文件路径发给模型")
+    parser.add_argument("--service", help="Linux 日志与服务检查目标，默认 robot.service")
+    parser.add_argument("--telemetry", choices=("demo", "healthy", "host", "file", "ros2"),
+                        help="串口、电机和传感器观测来源")
+    parser.add_argument("--telemetry-file", help="遥测快照 JSON")
+    parser.add_argument("--topic", choices=TOPICS, help="频率检查的话题")
+    parser.add_argument("--can", action="store_true", help="允许在调用 get_can_status 时被动监听 Linux can0")
+    parser.add_argument("--ask", help="单次提问并退出，命令会留在终端历史中")
+    parser.add_argument("--plain", action="store_true", help="普通文本交互")
+    parser.add_argument("--save-history", action="store_true", help="在 SQLite 中保存问答")
+    parser.add_argument("--stateless", action="store_true", help="只在内存中保存数据")
+    opts = parser.parse_args(args)
+    if opts.json and not opts.eval:
+        raise ChatError("--json 仅用于 --eval 离线验收。")
+    if opts.eval and (opts.can or opts.save_history or any(value is not None for value in (
+            opts.ask, opts.robot, opts.snapshot, opts.training, opts.logs, opts.log_file, opts.service,
+            opts.telemetry, opts.telemetry_file, opts.topic, opts.provider, opts.model, opts.base_url))):
+        raise ChatError("--eval 只运行内置样例。检查自己的数据请指定数据源并使用 --stateless --ask。")
+    opts.topic = opts.topic or "/imu/data"
+    opts.provider = opts.provider or "deepseek"
+    opts.changes = {k: getattr(opts, k) for k in ("rounds", "calls", "output", "thinking", "budget")
+                    if getattr(opts, k) is not None}
+    if opts.price:
+        opts.changes.update(price_in=opts.price[0], price_out=opts.price[1])
+    if opts.changes and (opts.key or opts.eval):
+        raise ChatError("自定义设置不能与凭据管理或离线评测同时使用。")
+    if not opts.live and (opts.thinking is not None or opts.budget is not None or opts.price):
+        raise ChatError("思考、价格和预算选项需要先用 --live 选择一个 API。")
+    logs = opts.logs or ("file" if opts.log_file else "host" if opts.service else None)
+    telemetry = opts.telemetry or ("file" if opts.telemetry_file else None)
+    real = opts.can or opts.robot not in (None, "demo", "healthy") or any(
+        source in ("file", "host", "ros2") for source in (logs, telemetry))
+    fallback = "off" if real else logs or telemetry or opts.robot or "demo"
+    opts.robot = opts.robot or fallback
+    if opts.service is not None and logs != "host":
+        raise ChatError("--service 仅用于 --logs host。")
+    try:
+        opts.sources = Sources(logs=logs or fallback, log_file=opts.log_file,
+                               service=opts.service or "robot.service",
+                               telemetry=telemetry or ("ros2" if opts.robot == "ros2" else fallback),
+                               telemetry_file=opts.telemetry_file, topic=opts.topic, can=opts.can)
+    except ValueError as error:
+        raise ChatError(str(error)) from None
+    if (opts.robot == "file") != bool(opts.snapshot):
+        raise ChatError("--robot file 与 --snapshot 需配套使用。")
+    if opts.key and (opts.ask or opts.model or opts.plain or opts.eval or opts.provider not in PROVIDERS):
+        raise ChatError("管理凭据时请单独使用 --key 与具体的 --provider。")
+    if opts.provider == "custom":
+        if not (opts.live and opts.base_url and opts.model):
+            raise ChatError("自定义接口需同时指定 --live --provider custom --base-url 和 --model。")
+    elif opts.base_url is not None:
+        raise ChatError("--base-url 仅可用于 --provider custom。")
+    if opts.provider == "menu" and (not opts.live or opts.model or opts.ask is not None or opts.plain):
+        raise ChatError("请使用 --live --provider menu 打开交互选择页。")
+    if not opts.live and opts.model:
+        raise ChatError("--model 仅在 --live 时有效。")
+    return opts
+
+
+def main(args=None):
+    opts = parse(args)
+    if opts.key:
+        print(manage_key(opts.provider, opts.key))
+        return 0
+    if opts.eval:
+        from .evaluation import evaluate
+        return 0 if evaluate(json_output=opts.json) else 1
+
+    from .profiles import ProfileStore
+    store = ProfileStore()
+    client = None
+    if opts.live and opts.provider != "menu":
+        print("在线按量计费。问题、近期对话、偏好与工具结果会发给所选服务。")
+        print("只在隐藏提示输入密钥。可用 /check 在本地诊断。")
+        client = resolve(opts.provider, opts.model, base_url=opts.base_url)
+        if client.provider == "tencent_plan" and (opts.ask is not None or not sys.stdin.isatty()):
+            raise ChatError("个人版 Token Plan 仅适用于套餐许可的交互式 AI 工具。自动化任务请使用标准 API。")
+        print(f"已选择 {client.label} / {client.model}　凭据来源 · {client.origin}，尚未发送聊天请求。")
+    if opts.live and opts.stateless:
+        print("当前为 --stateless，未读取之前的月预算和用量。")
+    chat(opts, client, store)
+    return 0
+
+
+def chat(opts, client, store):
+    from .memory import DEFAULT_DB
+    from .session import Session
+    session = Session(client, source=opts.robot, path=opts.snapshot, training=opts.training,
+                      sources=opts.sources,
+                      db=":memory:" if opts.stateless else DEFAULT_DB, save_history=opts.save_history, store=store)
+    try:
+        if opts.changes and opts.provider != "menu":
+            session.configure(**opts.changes)
+            opts.changes = {}
+        if client:
+            print(session.meter.summary())
+            if getattr(client, "catalog_notice", ""):
+                print(client.catalog_notice)
+        if opts.ask is not None:
+            try:
+                print(session.ask(opts.ask, print))
+            except ChatError:
+                if client and session.meter.turn.count:
+                    print(session.usage_line())
+                raise
+        elif opts.plain:
+            print(f"RoboPilot · {session.model} · {session.source_label}　/sources 查看来源　/help 帮助　/exit 退出")
+            while True:
+                line = input("你 > ").strip()
+                if line == "/exit":
+                    break
+                if line:
+                    try:
+                        print(session.ask(line, print))
+                    except ChatError as error:
+                        print(error)
+                        if client and not line.startswith("/") and session.meter.turn.count:
+                            print(session.usage_line())
+        else:
+            if not sys.stdin.isatty() or not sys.stdout.isatty():
+                raise ChatError("Textual 需要交互终端。也可以用 --ask 机器人诊断。")
+            from .ui import PilotApp
+            return PilotApp(session, chat_first=opts.provider == "menu", changes=opts.changes).run()
+    finally:
+        session.close()
+    return 0
+
+
+def entry():
+    try:
+        return main()
+    except (EOFError, KeyboardInterrupt):
+        return 0
+    except ChatError as error:
+        print(error, file=sys.stderr)
+    except (sqlite3.Error, OSError):
+        print("存储或终端不可用，可尝试 --stateless --plain。", file=sys.stderr)
+    except ImportError:
+        print("缺少运行依赖，请按 docs/DEPLOY.md 安装。", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    if not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(entry())

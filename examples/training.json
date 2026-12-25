@@ -1,0 +1,21 @@
+{
+  "rl": {
+    "mean_return": [32.0, 44.0, 58.0],
+    "episodes": [100, 100, 100],
+    "falls": [5, 9, 16]
+  },
+  "il": {
+    "train_loss": [0.42, 0.22, 0.11],
+    "val_loss": [0.45, 0.29, 0.38],
+    "train_episodes": ["demo1", "demo2", "demo3"],
+    "val_episodes": ["demo3", "demo4"]
+  },
+  "policy": {
+    "trained_obs_dim": 48,
+    "runtime_obs_dim": 46,
+    "trained_action_dim": 6,
+    "runtime_action_dim": 6,
+    "inference_p99_ms": 13.2,
+    "policy_period_ms": 10.0
+  }
+}

@@ -1,0 +1,188 @@
+$rp-ink: #e0e9f3;
+$rp-muted: #96aabe;
+$rp-mint: #64e0cd;
+$rp-blue: #97baff;
+$rp-gold: #f5c674;
+$rp-base: #101720;
+$rp-panel: #172331;
+$rp-edge: #293c4e;
+
+Screen {
+    background: $rp-base;
+    color: $rp-ink;
+    layout: vertical;
+}
+
+#header {
+    background: $rp-panel;
+    height: 3;
+    padding: 1 2;
+}
+#brand { text-style: bold; color: $rp-mint; width: auto; }
+#mode { text-align: right; width: 1fr; color: $rp-blue; }
+#mode.live { color: $rp-gold; }
+#model-row { height: 3; padding: 1 2; }
+#models-button, #settings-button, #add-api, #manage-button, #trace-button {
+    height: 1; padding: 0 1; color: $rp-mint; background: #1d4148;
+}
+#add-api, #manage-button, #settings-button, #trace-button {
+    margin-left: 1; color: $rp-blue; background: $rp-edge;
+}
+#models-button:hover, #models-button:focus, #settings-button:hover, #settings-button:focus,
+#add-api:hover, #add-api:focus, #manage-button:hover, #manage-button:focus, #trace-button:hover {
+    background: #38506a; color: white;
+}
+#meter { height: 1; padding: 0 2; color: $rp-muted; background: #13202d; }
+Screen.small #meter { padding: 0 1; }
+
+VerticalScroll {
+    scrollbar-size: 1 1;
+    scrollbar-color: #405b74;
+    scrollbar-background: $rp-base;
+}
+#log { padding: 0 2; width: 1fr; }
+#home { height: 1fr; align: center middle; }
+#home Static { text-align: center; }
+#bot { color: $rp-mint; height: 4; }
+#welcome { text-style: bold; margin-top: 1; }
+#hint { color: $rp-muted; margin: 1 0; }
+#start, #tasks { height: 3; align: center middle; }
+#tasks { margin-bottom: 1; }
+Button {
+    background: $rp-edge;
+    color: $rp-ink;
+    border: none;
+    text-style: bold;
+    min-width: 0;
+    width: auto;
+    height: 3;
+    padding: 0 2;
+}
+Button:hover, Button:focus { background: #38506a; color: $rp-mint; }
+#robot, #yolo, #check, #logs { margin-right: 2; }
+#home Button { width: 20; padding: 0 1; }
+#tasks Button { color: $rp-mint; background: #1d4148; }
+#tasks Button:hover, #tasks Button:focus { background: #285764; }
+#shortcuts { height: 1; margin-top: 1; color: $rp-muted; }
+
+.question {
+    margin-top: 1;
+    background: $rp-panel;
+    border-left: thick $rp-blue;
+    padding: 0 1;
+}
+.role { color: $rp-mint; text-style: bold; margin-top: 1; }
+.answer { margin: 0 0 1 2; width: 1fr; padding: 0; color: $rp-ink; }
+.answer MarkdownH1, .answer MarkdownH2, .answer MarkdownH3 {
+    color: $rp-blue;
+    background: transparent;
+    content-align: left middle;
+    text-style: bold;
+}
+.error { color: $rp-gold; margin: 0 1; padding-left: 1; }
+
+#rail {
+    width: 37;
+    border-left: solid $rp-edge;
+    padding: 1 1 0 2;
+    display: none;
+}
+#trace-title { color: $rp-blue; text-style: bold; height: 1; }
+#trace { margin-top: 1; }
+.step { color: $rp-muted; }
+.step.plan { color: $rp-blue; margin-top: 1; }
+.step.run { color: $rp-ink; }
+.step.issue { color: $rp-gold; }
+.step:last-child { color: $rp-mint; }
+
+#status {
+    height: 1;
+    padding: 0 2;
+    color: $rp-muted;
+}
+#status.alert { color: $rp-gold; }
+#status.busy { color: $rp-mint; }
+#compose { height: 3; margin: 0 2; }
+#prompt {
+    width: 1fr;
+    height: 3;
+    border: round $rp-edge;
+    background: $rp-panel;
+    padding: 0 1;
+    color: $rp-ink;
+}
+#prompt:focus { border: round $rp-mint; }
+#prompt>.input--placeholder { color: $rp-muted; }
+#send { margin-left: 1; color: $rp-base; background: $rp-mint; }
+#send:hover, #send:focus { background: #a7f4e7; }
+#keys { height: 1; width: 1fr; padding: 0 1; color: $rp-muted; }
+Screen.short #model-row { height: 1; padding: 0 2; }
+Screen.small #model-row { height: 1; padding: 0 1; }
+
+Screen.narrow #rail { width: 1fr; border: none; }
+Screen.small #shortcuts, Screen.small #bot, Screen.short #bot, Screen.tiny #send { display: none; }
+Screen.small #header { height: 1; padding: 0 1; }
+Screen.small #log, Screen.small #keys, Screen.small #status { padding: 0 1; }
+Screen.small #compose { margin: 0 1; }
+Screen.small #welcome { margin-top: 0; }
+Screen.small #home Button { width: 13; }
+Screen.tiny #tasks { margin-bottom: 0; }
+Screen.tiny #home Button { width: 9; height: 2; padding: 0; }
+Screen.tiny #tasks, Screen.tiny #start { height: 2; }
+Screen.tiny #hint { display: none; }
+Screen.tiny #robot, Screen.tiny #yolo, Screen.tiny #check, Screen.tiny #logs { margin-right: 1; }
+Screen.tiny Button { padding: 0; }
+
+SettingsPanel {
+    align: center middle;
+    background: #03070c 72%;
+}
+#settings-panel {
+    width: 78; max-width: 100%; height: 32; max-height: 100%;
+    padding: 1 2; background: $rp-panel; border: round #405b74;
+}
+SettingsPanel.offline-form #settings-panel { height: 20; }
+#settings-head { height: 1; }
+#settings-title { width: auto; color: $rp-mint; text-style: bold; }
+#settings-model { width: 1fr; height: 1; text-align: right; color: $rp-muted; }
+#settings-body { height: 1fr; }
+#settings-body .setting-section { color: $rp-blue; text-style: bold; margin-top: 1; }
+#settings-body .setting-tip { color: $rp-muted; }
+#settings-body .fields { height: auto; margin: 1 0; }
+#settings-body .field { width: 1fr; height: auto; margin-right: 1; }
+#settings-body Input {
+    background: $rp-base;
+    border: round #405b74;
+    padding: 0 1;
+    height: 3;
+    color: $rp-ink;
+}
+#settings-body Input:focus { border: round $rp-mint; }
+#settings-body Input > .input--placeholder { color: $rp-muted; }
+#thinking-row { height: 1; align-vertical: middle; }
+#thinking-title, #thinking-state { width: auto; }
+#thinking-state { color: $rp-mint; }
+#thinking { border: none; height: 1; padding: 0 1; margin: 0 1; background: $rp-base; }
+#thinking:focus { background: #38506a; }
+#thinking.-on .switch--slider { color: $rp-mint; }
+#monthly-usage { color: $rp-mint; }
+#settings-error { height: auto; min-height: 1; max-height: 3; color: $rp-gold; }
+#settings-actions { height: 3; align: right middle; }
+#settings-actions Button { margin-left: 2; }
+#settings-save { background: $rp-mint; color: $rp-base; }
+#settings-save:hover, #settings-save:focus { background: #a7f4e7; }
+#price-auto { color: $rp-blue; }
+SettingsPanel.compact-form #settings-panel { height: 24; padding: 0 1; }
+SettingsPanel.compact-form.offline-form #settings-panel { height: 14; }
+SettingsPanel.compact-form #settings-actions { height: 1; }
+SettingsPanel.compact-form #settings-body Input {
+    height: 1; border: none; background: $rp-base;
+}
+SettingsPanel.compact-form #settings-body Input:focus { background: #1d4148; }
+SettingsPanel.vertical-fields #settings-body .fields { layout: vertical; }
+SettingsPanel.vertical-fields #settings-body .field {
+    layout: horizontal; width: 1fr; margin-left: 0;
+}
+SettingsPanel.vertical-fields #settings-body .field Static { width: 16; }
+SettingsPanel.vertical-fields #settings-body .field Input { width: 1fr; }
+SettingsPanel.vertical-fields #settings-actions Button { margin-left: 1; }
