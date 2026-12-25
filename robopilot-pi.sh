@@ -8,7 +8,7 @@ fi
 
 for arg in "$@"; do
     case "$arg" in
-        --eval|--logs|--logs=*|--telemetry|--telemetry=*|--log-file|--log-file=*|--telemetry-file|--telemetry-file=*|--robot|--robot=*)
+        --eval|--logs|--logs=*|--telemetry|--telemetry=*|--log-file|--log-file=*|--telemetry-file|--telemetry-file=*|--robot|--robot=*|--metrics|--metrics=*|--sim2real|--sim2real=*)
             exec .venv/bin/python -X utf8 -m robopilot "$@"
             ;;
     esac

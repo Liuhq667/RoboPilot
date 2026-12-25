@@ -11,6 +11,15 @@
 !robopilot/model_picker.py
 !robopilot/knowledge.py
 !robopilot/memory.py
+!robopilot/planning.py
+!robopilot/metrics.py
+!robopilot/sim2real.py
+!robopilot/mcp_bridge.py
+!robopilot/mcp_demo.py
+!examples/mcp.json
+!examples/sim2real.json
+!examples/ppo.csv
+!examples/yolo.csv
 !robopilot/meter.py
 !robopilot/pricing.py
 !robopilot/openai_responses.py

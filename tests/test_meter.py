@@ -152,7 +152,7 @@ class MeterTests(unittest.TestCase):
         s.ask("/model unpriced")
         s.ask("/budget 1")
         with self.assertRaisesRegex(ChatError, "价格未知"):
-            s.ask("不要联网")
+            s.ask("验证预算能否阻止未定价模型")
         s.client.send.assert_not_called()
         s.ask("/budget 0")
         def fake(req):

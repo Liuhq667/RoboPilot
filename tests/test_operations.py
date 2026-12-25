@@ -42,7 +42,7 @@ class OperationsTests(unittest.TestCase):
     def test_only_read_only_tools_registered(self):
         s = self.session()
         expected = {"get_cpu_info", "get_memory_info", "get_gpu_info", "get_python_env", "get_disk_info",
-                    "inspect_training_run", "get_skill", "search_knowledge", "diagnose_robot",
+                    "inspect_training_run", "inspect_metrics", "inspect_sim2real", "get_skill", "search_knowledge", "diagnose_robot",
                     "read_robot_status", *DIAGNOSTICS}
         self.assertEqual(set(s._tools()), expected)
         self.assertIn("get_error_logs", s.ask("/skill operations"))

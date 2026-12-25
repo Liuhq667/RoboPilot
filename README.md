@@ -23,6 +23,18 @@ py -3.14 -m venv .venv
 
 **[离线启动](RoboPilot.cmd)**　输入 `/check 机器人诊断` 再输入 `/evidence`，对照模拟故障与证据。输入 `/sample healthy` 后复测，最后用 `/sample demo` 切回。更多[试用题与参考答案](docs/TESTING.md)。
 
+### 0.5.0 试用路径
+
+| 想试的能力 | 输入或入口 | 观察重点 |
+| --- | --- | --- |
+| [动态排查](docs/AGENT.md) | `/check 机器人突然失去平衡`，再输入 `/plan` | 比较模拟故障和正常场景下的补查步骤 |
+| [长期记忆](docs/AGENT.md) | `/remember 设备 训练机 = RTX 4060`，再输入 `/recall 显卡` | 按连接隔离，重复写入同类同名记录会更新 |
+| [训练曲线](docs/METRICS.md) | `/check YOLO 训练曲线` 或 `/check PPO 训练曲线` | 训练和验证损失是否背离，奖励和跌倒率是否同时上升 |
+| [仿真到实机](docs/SIM2REAL.md) | `/check Sim2Real 检查` | 对比观测顺序、动作尺度、控制周期与时延 |
+| [本地 MCP](docs/MCP.md) | 用 `--mcp examples/mcp.json` 启动后输入 `/mcp mcp_demo_health` | 用独立进程读取演示站点的模拟状态 |
+
+首页第三排按钮会填入本地检查命令，确认后按回车。默认使用合成数据。开始分析自己的文件前，先用 `/sources` 核对来源。
+
 ## 架构和阅读顺序
 
 ```text
@@ -42,12 +54,12 @@ RoboPilot-Online.cmd  /  RoboPilot.cmd  /  robopilot-pi.sh
          │      ├─ 已有结论 → finish → 显示回答与来源
          │      └─ 需要工具 → tools.validate 整批校验
          │                            ↓
-         └── 带回证据 ← execute ← tools.registry 中的只读函数
+         └── reflect 更新计划 ← execute 执行登记的工具
 ```
 
 ### 跟一遍“检查我的 C 盘”
 
-1. [界面](robopilot/ui.py)把问题交给 [Session.ask](robopilot/session.py)。`/check C盘` 强制走本地规则。在线普通提问会带上最近的完整问答、当前连接的显式偏好和可用工具说明。
+1. [界面](robopilot/ui.py)把问题交给 [Session.ask](robopilot/session.py)。`/check C盘` 强制走本地规则。在线普通提问会带上最近的完整问答、当前连接的显式偏好、最多三条相关分类记忆和可用工具说明。
 2. [run_turn](robopilot/graph.py) 为这一题建立状态图。模型可以直接回答，也可以请求一个或多个工具。假设请求了 `get_disk_info()`，程序会校验函数名、参数和调用编号。
 3. [工具注册表](robopilot/tools.py)找到 [pc_tools.get_disk_info](robopilot/pc_tools.py)。Windows 下读取固定盘总容量、剩余空间，不遍历个人目录。模型拿到的是读数，单凭这些读数无法给文件夹占用排序。
 4. 图把工具结果按调用编号回传，决定补查还是总结。同题同参数复用证据，一整批都没有新证据时转入总结。一次工具批次再总结，通常需要两次在线请求。用 `/trace` 查执行顺序，`/evidence` 查证据，`/usage` 核对计量。

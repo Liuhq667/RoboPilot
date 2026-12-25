@@ -1,0 +1,17 @@
+{
+  "servers": {
+    "demo": {
+      "script": "../robopilot/mcp_demo.py",
+      "tools": {
+        "health": {
+          "description": "只读查询 MCP 演示站点的模拟状态与电量",
+          "fields": {
+            "状态": ["在线", "离线"],
+            "电量百分比": "number",
+            "模拟": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

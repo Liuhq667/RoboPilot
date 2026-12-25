@@ -46,8 +46,11 @@ VerticalScroll {
 #bot { color: $rp-mint; height: 4; }
 #welcome { text-style: bold; margin-top: 1; }
 #hint { color: $rp-muted; margin: 1 0; }
-#start, #tasks { height: 3; align: center middle; }
+#start, #tasks, #analysis { height: 3; align: center middle; }
 #tasks { margin-bottom: 1; }
+#analysis { margin-top: 1; }
+#analysis Button { color: $rp-blue; background: #1e3046; }
+#analysis Button:hover, #analysis Button:focus { background: #304968; color: white; }
 Button {
     background: $rp-edge;
     color: $rp-ink;
@@ -59,7 +62,7 @@ Button {
     padding: 0 2;
 }
 Button:hover, Button:focus { background: #38506a; color: $rp-mint; }
-#robot, #yolo, #check, #logs { margin-right: 2; }
+#robot, #yolo, #check, #logs, #balance, #curves { margin-right: 2; }
 #home Button { width: 20; padding: 0 1; }
 #tasks Button { color: $rp-mint; background: #1d4148; }
 #tasks Button:hover, #tasks Button:focus { background: #285764; }
@@ -126,11 +129,14 @@ Screen.small #log, Screen.small #keys, Screen.small #status { padding: 0 1; }
 Screen.small #compose { margin: 0 1; }
 Screen.small #welcome { margin-top: 0; }
 Screen.small #home Button { width: 13; }
+Screen.short #tasks, Screen.short #start, Screen.short #analysis { height: 2; margin: 0; }
+Screen.short #home Button { height: 1; }
 Screen.tiny #tasks { margin-bottom: 0; }
-Screen.tiny #home Button { width: 9; height: 2; padding: 0; }
-Screen.tiny #tasks, Screen.tiny #start { height: 2; }
+Screen.tiny #home Button { width: 9; height: 1; padding: 0; }
+Screen.tiny #tasks, Screen.tiny #start, Screen.tiny #analysis { height: 1; margin: 0; }
 Screen.tiny #hint { display: none; }
-Screen.tiny #robot, Screen.tiny #yolo, Screen.tiny #check, Screen.tiny #logs { margin-right: 1; }
+Screen.tiny #robot, Screen.tiny #yolo, Screen.tiny #check, Screen.tiny #logs,
+Screen.tiny #balance, Screen.tiny #curves { margin-right: 1; }
 Screen.tiny Button { padding: 0; }
 
 SettingsPanel {

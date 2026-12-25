@@ -37,7 +37,7 @@ Windows 打开[在线入口](../RoboPilot-Online.cmd)直接进入[聊天首页](
 
 **本机存储。** 连接名称、服务地址、默认模型和模型清单存放于 `%LOCALAPPDATA%\RoboPilot\connections.sqlite3`。API Key 单独保存在当前用户的 Windows 凭据管理器，使用 [CRED_PERSIST_LOCAL_MACHINE](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。换电脑或 Windows 用户后需重新添加。复制项目或源码包不会带上密钥。请使用个人 Windows 账号打开在线入口。Linux 可用环境变量或隐藏输入。
 
-在线请求会把问题、近期对话、当前连接保存的偏好、技能摘要和所选工具结果发送给服务商。离线和不同已保存连接的记忆彼此分开。默认保留 `/remember` 显式写入的偏好、设置和用量。使用 `--save-history` 可额外归档对话。`--stateless` 使用独立的内存数据库，无法读取持久月预算，退出即丢失本次用量。该参数不清除单独管理的连接及凭据。项目数据库位于 `.robopilot/memory.sqlite3`，请把它视为私人文件。`/check` 不调用云端，也不会自动进入后续提问。
+在线请求会把问题、近期对话、当前连接的固定偏好、最多三条匹配的分类记忆、技能摘要和所选工具结果发送给服务商。离线和不同已保存连接的记忆彼此分开。默认保留 `/remember` 显式写入的记录、设置和用量。使用 `--save-history` 可额外归档对话。`--stateless` 使用独立的内存数据库，无法读取持久月预算，退出即丢失本次用量。该参数不清除单独管理的连接及凭据。项目数据库位于 `.robopilot/memory.sqlite3`，请把它视为私人文件。`/check` 不调用云端，也不会自动进入后续提问。
 
 
 ### 命令行的独立凭据
@@ -82,7 +82,7 @@ py -3.14 -m venv .venv
 
 [Dockerfile](../Dockerfile) 使用 [官方 Python 3.14 slim 镜像](https://hub.docker.com/_/python) 和非 root 运行用户。Linux x86-64 的 [FAISS](https://pypi.org/project/faiss-cpu/1.16.1/#files) 与 [NumPy](https://pypi.org/project/numpy/2.5.5/#files) 有适配的二进制包。构建需要联网获取镜像、系统库和 Python 包。构建时会检查依赖、导入关键模块并运行机器人诊断和运维体检。
 
-先检查 [构建上下文白名单](../.dockerignore)。其中包括运行代码、四个主题的内置知识和技能、四个示例 JSON 和合成日志。请保留示例文件的合成数据，不要直接用私人数据覆盖。新资料默认不会打入镜像。如需公开新增资料，应同步调整 [Docker 构建上下文](https://docs.docker.com/build/concepts/context/#dockerignore-files) 和 Dockerfile 的 `COPY` 清单。
+先检查 [构建上下文白名单](../.dockerignore)。其中包括运行代码、内置知识和技能、六个示例 JSON、两份 CSV 和合成日志。请保留示例文件的合成数据，不要直接用私人数据覆盖。新资料默认不会打入镜像。如需公开新增资料，应同步调整 [Docker 构建上下文](https://docs.docker.com/build/concepts/context/#dockerignore-files) 和 Dockerfile 的 `COPY` 清单。
 
 在已安装 Docker 且使用 Linux 容器的环境中，从项目根目录运行以下命令。构建后，离线示例可使用 `--network none` 禁用容器外部联网。
 

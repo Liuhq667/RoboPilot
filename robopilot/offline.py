@@ -2,6 +2,7 @@ import json
 import re
 
 from .pc_tools import TOOLS as PC_TOOLS
+from .planning import analysis_tasks, balance_steps, balance_task, evidence_gap, is_concept, scope
 from .operations import CHECK_TOOLS, LOGS, report as operations_report, targets
 
 
@@ -18,6 +19,37 @@ def _references(results):
 
 def _list(items):
     return "\n".join("- " + item for item in items)
+
+
+def _analysis_report(data):
+    if "错误" in data:
+        return "### " + data.get("来源", "数据未知") + "\n\n" + data["错误"]
+    heading = data["来源"] + " · " + data.get("状态", data.get("类型", "训练与部署"))
+    if "记录数" in data:
+        heading += f" · {data['记录数']} 条 · {data['横轴']}"
+    summary = "可比较证据不足。" if evidence_gap(data) or not data["指标"] else "已检项未触发规则。"
+    return (f"### {heading}\n\n" + _list(data["指标"]) + "\n\n**待复核**\n\n" +
+            _list(data["待复核"] or [summary]) + "\n\n未提供 · " +
+            ("、".join(data["未提供"]) or "无") + "\n\n" + data["限制"])
+
+
+def _balance_report(data):
+    gaps = [name for name, item in data.items() if evidence_gap(item)]
+    checks = balance_steps(data)
+    leads = []
+    if "get_serial_status" in checks:
+        leads.append("优先对齐轮速反馈与串口事件的时间，核对通信中断是否在姿态变化之前。")
+    if "get_topic_frequency" in checks:
+        leads.append("核对姿态时间戳、采样间隔和话题配置。话题到达频率不等于控制频率。")
+    if "get_service_status" in checks:
+        leads.append("对照服务退出记录，区分控制进程中断与传感器异常。")
+    if gaps:
+        leads.append("证据不足 · " + "、".join(gaps) + "。先补齐同一设备、同一时间窗的观测。")
+    if not leads:
+        leads.append("已有读数没有触发补查，仍需核对失衡时刻的同步记录。")
+    return ("### 失衡排查 · " + ("证据不足" if gaps else "排查建议") + "\n\n" + _list(leads) +
+            "\n\n仅凭当前快照无法判定根因。不能把不同数据源的事件视为同一次故障。\n\n" +
+            operations_report(data))
 
 
 def _display_fields(data, indent="    "):
@@ -58,8 +90,10 @@ def respond(request):
     messages = request["messages"]
     start = max(i for i, m in enumerate(messages) if m["role"] == "user")
     question = messages[start]["content"].split("\n本次问题\n")[-1]
-    q = question.lower()
+    q, restricted = scope(question)
     registered = {t["function"]["name"]: t["function"] for t in request["tools"]}
+    if restricted and not registered:
+        return _answer("没有匹配到允许读取的项目。请明确指定检查对象，未执行采集。")
     ids, results = {}, {}
     for msg in messages[start + 1:]:
         if msg["role"] == "assistant":
@@ -67,12 +101,12 @@ def respond(request):
         elif msg["role"] == "tool":
             results[ids[msg["tool_call_id"]]] = json.loads(msg["content"])
 
-    def choose(*names, skill=None, query=None):
+    def choose(*names, skill=None, query=None, arguments=None):
         pending = []
         if skill and "get_skill" in registered:
             if skill in registered["get_skill"]["parameters"]["properties"]["name"]["enum"]:
                 pending.append(("get_skill", {"name": skill}))
-        pending.extend((name, {}) for name in names)
+        pending.extend((name, (arguments or {}).get(name, {})) for name in names)
         if query:
             pending.append(("search_knowledge", {"query": query[:512]}))
         calls = [{"id": f"local_{len(ids) + i}", "type": "function",
@@ -82,11 +116,25 @@ def respond(request):
             return {"role": "assistant", "content": None, "tool_calls": calls}
         return None
 
-    if re.search("原理|什么是|区别|概念|是什么|包括|知识库", q) and not re.search(
-            r"什么原因|什么故障|什么错误|什么问题|检查|查看|实测|排查|查询当前", q):
+    if is_concept(q):
         if calls := choose(query=q):
             return calls
         return _answer(_references(results).strip() or "本地资料没有匹配段落。用 /search 加关键词重试。")
+
+    if tasks := analysis_tasks(q):
+        if "inspect_metrics" in tasks and "ppo" in q and "yolo" in q:
+            return _answer("一次只分析一类训练曲线。请分别指定 YOLO 或 PPO，并核对 --metrics 文件。")
+        kind = "yolo" if "yolo" in q or "results.csv" in q else "ppo" if "ppo" in q else "auto"
+        if calls := choose(*tasks, arguments={"inspect_metrics": {"kind": kind}}):
+            return calls
+        intro = "不同文件分别分析。请先核对策略版本、任务与评估条件，再比较指标。\n\n" if len(tasks) > 1 else ""
+        return _answer(intro + "\n\n".join(_analysis_report(results.get(name, {"错误": "未取得该项数据。"}))
+                                            for name in tasks))
+
+    if balance_task(q):
+        if calls := choose(*balance_steps(results)):
+            return calls
+        return _answer(_balance_report(results))
 
     if names := targets(q):
         if not all(name in registered for name in names):
@@ -101,7 +149,7 @@ def respond(request):
     if re.search(r"轮腿|强化学习|模仿学习|策略部署|训练日志|训练摘要|示教|\b(rl|il|ppo|mujoco)\b", q):
         if calls := choose("inspect_training_run", skill="locomotion"):
             return calls
-        report = results["inspect_training_run"]
+        report = results.get("inspect_training_run", {"错误": "未取得训练摘要。"})
         if "错误" in report:
             return _answer(report["错误"])
         if report["待复核"]:
@@ -136,7 +184,7 @@ def respond(request):
     if yolo:
         if calls := choose("get_gpu_info", "get_python_env", skill="yolo"):
             return calls
-        env = results["get_python_env"].get("当前环境包版本", {})
+        env = results.get("get_python_env", {}).get("当前环境包版本", {})
         query = "Python 环境与 CUDA" if env.get("torch") == "未在当前环境找到" else "GPU 显存不足与 OOM"
         if calls := choose("get_cpu_info", "get_memory_info", "get_disk_info", query=query):
             return calls

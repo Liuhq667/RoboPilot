@@ -1,0 +1,163 @@
+import re
+
+from .operations import DIAGNOSTICS, HOST, targets
+
+
+LABELS = {
+    **HOST, **DIAGNOSTICS,
+    "get_skill": "读取排查步骤", "read_robot_status": "获取关节快照",
+    "diagnose_robot": "检查关节和末端配置", "search_knowledge": "查找排查依据",
+    "inspect_training_run": "核对训练与部署摘要", "inspect_metrics": "分析训练曲线",
+    "inspect_sim2real": "对比仿真和实机指标", "get_disk_info": "磁盘容量",
+    "get_gpu_info": "GPU 和显存", "get_python_env": "当前 Python 环境",
+}
+
+
+def is_concept(q):
+    return bool(re.search("原理|什么是|区别|概念|是什么|包括|知识库", q) and not re.search(
+        "什么原因|什么故障|什么错误|什么问题|检查|查看|实测|排查|查询当前", q))
+
+
+def analysis_tasks(q):
+    sim = re.search(r"sim\s*[- ]?(?:2|to)\s*[- ]?real|虚实迁移|仿真.{0,8}(?:实机|真机|现实)|仿真转实", q)
+    metrics = re.search(r"训练曲线|学习曲线|奖励曲线|回报曲线|训练指标|曲线分析|(?:results|progress)\.csv|"
+                        r"(?:ppo|yolo|强化学习|深度学习|训练).{0,24}(?:曲线|过拟合|发散|收敛|loss|map|精确率|召回率|奖励|回报)|"
+                        r"(?:ppo|yolo).{0,8}(?:训练日志|训练结果)|"
+                        r"(?:奖励|回报).{0,18}(?:上升|提高|增加|涨|跌倒|摔倒)", q)
+    tasks = []
+    if metrics:
+        tasks.append("inspect_metrics")
+    if sim:
+        tasks.append("inspect_sim2real")
+    if tasks and "训练摘要" in q:
+        tasks.append("inspect_training_run")
+    return tasks
+
+
+def balance_task(q):
+    return bool(re.search(r"失去.{0,2}平衡|失衡|站不稳|突然摔倒|突然跌倒|平衡异常|平衡故障|姿态失稳|突然倒地", q)
+                and not re.search(r"不要|不用|只看|只查|仅检查|别查|仅看|无需|禁止", q))
+
+
+DENY = r"不要(?:读取|读|查|检查|分析|调用|访问)?|不用|别查|不查|不读取|禁止|无需"
+ONLY = r"(?:只|仅)(?:检查|查看|查询|读(?:取)?|分析|看|查)"
+
+
+def scope(question):
+    q = question.casefold()
+    clauses = [part.strip() for part in re.split(r"[，,。；;！\n]|(?=" + DENY + "|" + ONLY + r")", q) if part.strip()]
+    only = [part for part in clauses if re.match(ONLY, part)]
+    denied = [part for part in clauses if re.match(DENY, part)]
+    if not (denied or only):
+        return q, False
+    topics = only or [part for part in clauses if part not in denied]
+    return "，".join(topics), True
+
+
+def restrict(question, tools):
+    q, restricted = scope(question)
+    if not restricted:
+        return tools
+    allowed = set(objectives(q))
+    for exclusion in re.findall(r"(?:" + DENY + r")([^，,。；;！\n]+)", question.casefold()):
+        allowed.difference_update(objectives(re.split(ONLY, exclusion, maxsplit=1)[0]))
+    return {name: tool for name, tool in tools.items() if name in allowed}
+
+
+def evidence_gap(data):
+    return ("错误" in data or bool(re.search(r"未采集|未启用|证据不足|无消息|未收到日志|未知|跨度不足",
+                                           str(data.get("状态", "")))))
+
+
+def propose(available, steps):
+    names = [step.strip() for step in steps.split(",")]
+    if (not 1 <= len(names) <= 8 or len(names) != len(set(names))
+            or any(name not in available for name in names)):
+        return {"错误": "计划只能包含最多 8 个不重复的已登记检查名称。未执行任何检查。"}
+    return {"计划": names, "说明": "仅登记候选步骤。需要实际调用对应工具后才有读数。"}
+
+
+def balance_steps(observed):
+    checks = {"get_imu_data": "核对姿态传感器", "get_motor_status": "核对左右轮反馈",
+              "get_error_logs": "查找同一时段的错误"}
+    imu = observed.get("get_imu_data", {}).get("状态", "")
+    motor = observed.get("get_motor_status", {}).get("状态", "")
+    errors = observed.get("get_error_logs", {}).get("分类", [])
+    kinds = {row.get("类型") for row in errors}
+    if re.search(r"不稳|报错|未发现|未知", imu):
+        checks["get_topic_frequency"] = "姿态数据异常，补查话题到达频率"
+    if re.search(r"超时|离线|报错", motor) or "USB 串口断连" in kinds:
+        checks["get_serial_status"] = "反馈或通信异常，补查串口"
+    if any("服务" in kind for kind in kinds if isinstance(kind, str)):
+        checks["get_service_status"] = "服务报错，补查运行状态"
+    return checks
+
+
+def objectives(question, observed=None):
+    q, _ = scope(question)
+    tasks = analysis_tasks(q)
+    ops = targets(q)
+    if is_concept(q):
+        names = ["search_knowledge"]
+    elif tasks:
+        names = tasks
+    elif balance_task(q):
+        return balance_steps(observed or {})
+    elif ops:
+        names = ops
+    elif re.search(r"轮腿|强化学习|模仿学习|策略部署|训练日志|训练摘要|示教|\b(rl|il|ppo|mujoco)\b", q):
+        names = ["inspect_training_run"]
+    elif re.search("机器人|关节|机械臂|末端|canable|故障|总线", q) and not re.search("yolo|深度学习", q):
+        names = ["read_robot_status", "diagnose_robot"]
+    elif re.search("yolo|深度学习", q):
+        names = ["get_gpu_info", "get_python_env", "get_cpu_info", "get_memory_info", "get_disk_info"]
+    else:
+        names = [name for name, pattern in (
+            ("get_cpu_info", "cpu|处理器"), ("get_gpu_info", "显卡|gpu|显存"),
+            ("get_memory_info", "内存|ram"), ("get_disk_info", "磁盘|硬盘|[a-z] ?盘|剩余空间"),
+            ("get_python_env", "环境|python|torch")) if re.search(pattern, q)]
+    return {name: LABELS.get(name, name) for name in names}
+
+
+def review(question, evidence, available):
+    observed = {name: value for (name, _), value in evidence.items()}
+    tasks = objectives(question, observed)
+    for (name, _), data in evidence.items():
+        if name == "propose_plan":
+            for step in data.get("计划", []):
+                tasks.setdefault(step, LABELS.get(step, "模型计划中的扩展工具"))
+    for name in observed:
+        if name != "propose_plan":
+            tasks.setdefault(name, LABELS.get(name, "调用已登记工具"))
+    plan = {}
+    for name, goal in tasks.items():
+        data = observed.get(name)
+        if name not in available:
+            status = "未启用"
+        elif data is None:
+            status = "待检查"
+        elif evidence_gap(data):
+            status = "证据不足"
+        elif name == "search_knowledge" and not data.get("结果"):
+            status = "未命中"
+        else:
+            status = "已取证"
+        plan[name] = {"目标": goal, "进度": status}
+    return plan
+
+
+def describe(plan, preview=False):
+    title = "计划预览 · 尚未执行" if preview else "本轮计划与证据"
+    lines = [f"### {title}"]
+    for name, item in plan.items():
+        status = item["进度"]
+        if not preview and status == "待检查":
+            status = "未执行"
+        lines.append(f"- {status}　{item['目标']}　`{name}`")
+    if not plan:
+        lines.append("未预设诊断步骤。一般问答可直接回复，模型也可按需选择工具。")
+    elif preview:
+        lines.append("\n执行时根据读数调整。用 /check 加原问题在本地运行。")
+    else:
+        lines.append("\n已取证只表示工具返回了数据。用 /evidence 核对读数和来源。")
+    return "\n".join(lines)

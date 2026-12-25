@@ -2,19 +2,22 @@ from contextlib import suppress
 from dataclasses import replace
 from functools import partial
 import json
+import re
 import sqlite3
 from threading import Event, RLock
 
 from .transport import ChatError
 from . import knowledge, offline
 from .graph import run_turn
-from .memory import DEFAULT_DB, Memory
+from .memory import DEFAULT_DB, FACT_KINDS, Memory
 from .meter import Meter, Totals
 from .profiles import model_choices, model_status
 from .privacy import safe_text
 from .operations import CHECK_PROMPT, Sources
 from .robot import Robot, SOURCES
-from .tools import registry
+from .tools import Tool, registry, run, sample_analytics
+from .mcp_bridge import load_mcp_tools
+from . import planning
 
 
 HELP = """### 命令速查
@@ -35,14 +38,19 @@ HELP = """### 命令速查
 | 工具和流程 | /tools　/skills　/skill locomotion |
 | 本地检索 | /search 关节离线 |
 | 上一题 | /trace 过程　/evidence 读数 |
+| 任务规划 | /plan 机器人为什么突然失去平衡　/plan 查看上题执行情况 |
+| 训练与迁移 | /check YOLO 训练曲线　/check PPO 训练曲线　/check Sim2Real 检查 |
+| 本机 MCP | /mcp 查看已启用工具　/mcp 工具名 运行 |
 | 当前对话 | /history　/new　/clear |
 | 长期偏好 | /remember 优先列出异常项　/memory　/forget 编号 |
+| 分类记忆 | /remember 设备 训练机 = RTX 4060　/recall 显卡　/forget F1 |
+| 其他类别 | 同类同名记录会更新。还支持 故障、方案、项目 |
 | 历史归档 | /sessions　/resume 编号　/delete 编号 |
 | 帮助和退出 | /help　/exit |
 
 除刷新模型列表外，斜杠命令不调用云模型。/new 切换到新会话，/clear 同时删除当前会话的本地归档。
 归档默认关闭，启动时加 --save-history 开启。
-普通聊天不自动写入偏好。在线模式会将同一服务的已存偏好放入每个问题。
+仅 /remember 写入长期记忆。在线模式携带当前连接的固定偏好及最多三条相关分类记忆。
 每题模型请求和工具次数默认不限。重复查询会结束补查，Esc 可取消后续步骤。
 在线费用为本机估算，切换同一连接下的模型共享月预算。
 请勿输入敏感信息。"""
@@ -85,13 +93,16 @@ def _recent(turns):
 
 class Session:
     def __init__(self, client=None, *, source="demo", path=None, training=None,
-                 db=DEFAULT_DB, save_history=False, store=None, sources=None):
+                 db=DEFAULT_DB, save_history=False, store=None, sources=None,
+                 metrics=None, sim2real=None, mcp=None):
         self.client = client
         self.store = store
         self.mode = "live" if client else "offline"
         self.model = client.model if client else "本地规则"
         self.source, self.path, self.training = source, path, training
         self.sources = sources or Sources()
+        self.metrics, self.sim2real = metrics, sim2real
+        self.mcp_tools = load_mcp_tools(mcp, self.safe)
         self.archive = save_history
         self.temporary = db == ":memory:"
         self.lock = RLock()
@@ -147,7 +158,8 @@ class Session:
         return self.sources.label
 
     def _tools(self):
-        return registry(Robot(self.source, path=self.path), self.training, sources=self.sources)
+        return registry(Robot(self.source, path=self.path), self.training, sources=self.sources,
+                        metrics=self.metrics, sim2real=self.sim2real) | self.mcp_tools
 
     def model_choices(self):
         return model_choices(self.store, self.client)
@@ -247,9 +259,30 @@ class Session:
             self.source = value
             return f"关节、日志和遥测已切换至{self.sources.label}。用 /check 对比读数。主机和训练来源保持原状。"
         if op == "/sources":
+            examples = sample_analytics(self.source, self.sources, self.training, self.metrics, self.sim2real)
+            fallback = "合成样例" if examples else "未配置"
             return "\n".join("- " + s for s in [*self.sources.describe(),
                              "关节诊断　" + SOURCES[self.source],
-                             "训练分析　" + ("本地摘要" if self.training else "训练模拟样例")])
+                             "训练分析　" + ("本地摘要" if self.training else fallback),
+                             "训练曲线　" + ("本地 CSV" if self.metrics else fallback),
+                             "Sim2Real　" + ("本地对照文件" if self.sim2real else fallback),
+                             f"MCP　已启用 {len(self.mcp_tools)} 个工具"])
+        if op == "/plan":
+            if value:
+                tools = planning.restrict(value, self._tools())
+                return planning.describe(planning.review(value, {}, tools), preview=True)
+            if not self.last:
+                return "尚未执行任务。用 /plan 加问题预览，无需联网。"
+            return planning.describe(self.last["checklist"])
+        if op == "/mcp":
+            if not value:
+                if not self.mcp_tools:
+                    return "MCP 默认关闭。审阅本机服务后，启动时用 --mcp 指定配置文件。"
+                return _list((name, tool.description) for name, tool in self.mcp_tools.items())
+            if value not in self.mcp_tools:
+                raise ChatError("该 MCP 工具未启用。输入 /mcp 核对已授权名称。")
+            result = run(self.mcp_tools[value], {}, self.safe)
+            return _list(result.items())
         if op in ("/model", "/models", "/refresh-models"):
             return self._model_command(op, value)
         if op == "/help":
@@ -274,12 +307,29 @@ class Session:
         if op == "/history":
             return "\n\n".join(f"**你**　{q}\n\n**助手**　{a}" for q, a in self.turns) or "当前没有对话。"
         if op == "/memory":
-            return _list(self.memory.notes())
+            if value:
+                return _list(self.memory.facts(value, limit=10))
+            return ("**固定偏好**\n\n" + _list(self.memory.notes()) +
+                    "\n\n**分类记忆**\n\n" + _list(self.memory.facts()))
+        if op == "/recall":
+            if not value:
+                return "用 /recall 显卡 查找相关分类记忆，或用 /memory 查看全部记录。"
+            return _list(self.memory.facts(value, limit=10))
         if op == "/remember":
-            self.memory.remember(value)
             location = "本次进程" if self.temporary else "本机 SQLite"
+            kind, _, entry = value.partition(" ")
+            if kind in FACT_KINDS:
+                subject, _, body = entry.partition("=")
+                ident, revision, result = self.memory.set_fact(kind, subject, body)
+                return (f"{result} · {kind} F{ident} · 第 {revision} 版 · {location}。"
+                        "普通在线提问会携带相关记忆。用 /memory 查看或 /forget F编号 删除。")
+            self.memory.remember(value)
             return f"偏好已记入{location}，仅在当前服务使用。可用 /memory 查看。"
         if op == "/forget":
+            if value.lower().startswith("f"):
+                if not self.memory.forget_fact(numbered(value[1:])):
+                    return "当前连接未找到这条记忆。"
+                return "已删除分类记忆。原有对话中的副本可用 /clear 清空。"
             if not self.memory.forget(numbered(value)):
                 return "当前模式未找到该偏好。"
             return "已移除这条偏好。原有对话中若包含副本，可用 /clear 清空。"
@@ -344,6 +394,12 @@ class Session:
 
         if local_check:
             text = text.partition(" ")[2].strip() or CHECK_PROMPT
+        elif re.search("不要联网|别联网|不联网|只在本地|禁止联网", text):
+            local_check = True
+            text = re.sub("不要联网|别联网|不联网|只在本地|禁止联网", "", text).strip(" ，。,")
+            if not text:
+                return "本题未联网。用 /check 加问题进行本机检查。"
+            trace("本地模式 · 本题不调用模型")
         online = self.client is not None and not local_check
         options = {}
         decide = offline.respond
@@ -353,9 +409,22 @@ class Session:
             options = {key: self.meter.settings[key] for key in ("rounds", "calls", "output")}
             decide = partial(self.meter.send, check_cancel=self._check_cancel)
         notes = [] if local_check else [body for _, body in self.memory.notes()]
+        if online:
+            facts = self.memory.facts(text, limit=3)
+            if facts:
+                trace("召回记忆 · " + "、".join(ident for ident, _ in facts))
+                notes.extend(body for _, body in facts)
         history = [] if local_check else _recent(self.turns)
         try:
-            result = run_turn(text, history, notes, self._tools(), decide, self.safe, trace,
+            tools = planning.restrict(text, self._tools())
+            if online and len(tools) > 1:
+                tools = dict(tools)
+                names = frozenset(tools)
+                tools["propose_plan"] = Tool(
+                    partial(planning.propose, names),
+                    "复杂任务可在首批列出计划，steps 为 1 至 8 个工具名，以英文逗号分隔。只登记，不执行。",
+                    {"steps": {"type": "string", "minLength": 1, "maxLength": 512}})
+            result = run_turn(text, history, notes, tools, decide, self.safe, trace,
                               self._check_cancel, **options)
         finally:
             if online and hasattr(self.client, "clear_reasoning"):

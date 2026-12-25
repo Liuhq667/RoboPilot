@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "same_protocol": true,
+  "thresholds": {
+    "period_pct": 2,
+    "mass_pct": 5,
+    "friction_abs": 0.1,
+    "gyro_bias_rad_s": 0.02,
+    "fall_increase_pp": 4,
+    "success_drop_pp": 5
+  },
+  "sim": {
+    "observation": [
+      {"name": "pitch", "unit": "rad", "scale": 1},
+      {"name": "pitch_rate", "unit": "rad/s", "scale": 0.25},
+      {"name": "left_speed", "unit": "rad/s", "scale": 0.05},
+      {"name": "right_speed", "unit": "rad/s", "scale": 0.05}
+    ],
+    "action": [
+      {"name": "left_torque", "unit": "N*m", "scale": 1.2},
+      {"name": "right_torque", "unit": "N*m", "scale": 1.2}
+    ],
+    "period_ms": 10,
+    "latency_p99_ms": 3.1,
+    "mass_kg": 8,
+    "friction": 0.8,
+    "gyro_bias_rad_s": 0,
+    "episodes": 200,
+    "falls": 6,
+    "successes": 184
+  },
+  "real": {
+    "observation": [
+      {"name": "pitch", "unit": "rad", "scale": 1},
+      {"name": "pitch_rate", "unit": "rad/s", "scale": 0.25},
+      {"name": "right_speed", "unit": "rad/s", "scale": 0.05},
+      {"name": "left_speed", "unit": "rad/s", "scale": 0.05}
+    ],
+    "action": [
+      {"name": "left_torque", "unit": "N*m", "scale": 1.2},
+      {"name": "right_torque", "unit": "N*m", "scale": 0.9}
+    ],
+    "period_ms": 10,
+    "latency_p99_ms": 12.4,
+    "mass_kg": 8.8,
+    "friction": 0.65,
+    "gyro_bias_rad_s": 0.012,
+    "episodes": 100,
+    "falls": 12,
+    "successes": 78
+  }
+}

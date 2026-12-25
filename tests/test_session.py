@@ -118,7 +118,7 @@ class SessionTests(unittest.TestCase):
     def test_offline_evaluation_and_actual_yolo_flow(self):
         lines = []
         self.assertTrue(evaluate(lines.append), lines)
-        self.assertIn("验收 16/16", lines[-2])
+        self.assertIn("验收 23/23", lines[-2])
         s = self.session()
         with patch.dict("robopilot.pc_tools.TOOLS", {"get_gpu_info": (lambda: {"显存": "测试读数"}, "评估")}):
             self.assertIn("测试读数", s.ask("全面检查我的电脑，想训练 YOLO"))
@@ -135,7 +135,8 @@ class SessionTests(unittest.TestCase):
         self.assertEqual((report["schema_version"], report["mode"]), (1, "offline"))
         self.assertEqual(report["passed"], report["total"])
         self.assertEqual(len(report["cases"]), report["total"])
-        self.assertEqual(report["p95_ms"], max(c["elapsed_ms"] for c in report["cases"]))
+        elapsed = sorted(c["elapsed_ms"] for c in report["cases"])
+        self.assertEqual(report["p95_ms"], elapsed[21])
         for case in report["cases"]:
             self.assertTrue(case["passed"])
             self.assertEqual(case["failures"], [])

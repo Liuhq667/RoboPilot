@@ -36,6 +36,9 @@ def parse(args=None):
     parser.add_argument("--robot", choices=list(SOURCES), help="关节诊断数据源，默认使用模拟示例")
     parser.add_argument("--snapshot", help="--robot file 的本地机器人 JSON 快照")
     parser.add_argument("--training", help="本地训练摘要 JSON，默认内置模拟案例")
+    parser.add_argument("--metrics", help="只读 YOLO results.csv 或 PPO progress.csv")
+    parser.add_argument("--sim2real", help="只读仿真和实机对照 JSON")
+    parser.add_argument("--mcp", help="显式启用可信的本地 MCP 工具配置 JSON")
     parser.add_argument("--logs", choices=("demo", "healthy", "host", "file"), help="系统日志来源")
     parser.add_argument("--log-file", help="本地日志文件，不将文件路径发给模型")
     parser.add_argument("--service", help="Linux 日志与服务检查目标，默认 robot.service")
@@ -53,9 +56,14 @@ def parse(args=None):
         raise ChatError("--json 仅用于 --eval 离线验收。")
     if opts.eval and (opts.can or opts.save_history or any(value is not None for value in (
             opts.ask, opts.robot, opts.snapshot, opts.training, opts.logs, opts.log_file, opts.service,
-            opts.telemetry, opts.telemetry_file, opts.topic, opts.provider, opts.model, opts.base_url))):
+            opts.telemetry, opts.telemetry_file, opts.topic, opts.provider, opts.model, opts.base_url,
+            opts.metrics, opts.sim2real, opts.mcp))):
         raise ChatError("--eval 只运行内置样例。检查自己的数据请指定数据源并使用 --stateless --ask。")
     opts.topic = opts.topic or "/imu/data"
+    if any(v is not None and not v.strip() for v in (opts.training, opts.metrics, opts.sim2real, opts.mcp)):
+        raise ChatError("数据文件和 MCP 配置路径不能为空。")
+    if opts.mcp and opts.key:
+        raise ChatError("管理凭据时请不要启用 MCP。")
     opts.provider = opts.provider or "deepseek"
     opts.changes = {k: getattr(opts, k) for k in ("rounds", "calls", "output", "thinking", "budget")
                     if getattr(opts, k) is not None}
@@ -67,7 +75,7 @@ def parse(args=None):
         raise ChatError("思考、价格和预算选项需要先用 --live 选择一个 API。")
     logs = opts.logs or ("file" if opts.log_file else "host" if opts.service else None)
     telemetry = opts.telemetry or ("file" if opts.telemetry_file else None)
-    real = opts.can or opts.robot not in (None, "demo", "healthy") or any(
+    real = opts.can or opts.metrics or opts.sim2real or opts.robot not in (None, "demo", "healthy") or any(
         source in ("file", "host", "ros2") for source in (logs, telemetry))
     fallback = "off" if real else logs or telemetry or opts.robot or "demo"
     opts.robot = opts.robot or fallback
@@ -109,7 +117,7 @@ def main(args=None):
     store = ProfileStore()
     client = None
     if opts.live and opts.provider != "menu":
-        print("在线按量计费。问题、近期对话、偏好与工具结果会发给所选服务。")
+        print("在线按量计费。问题、近期对话、偏好、匹配的记忆与工具结果会发给所选服务。")
         print("只在隐藏提示输入密钥。可用 /check 在本地诊断。")
         client = resolve(opts.provider, opts.model, base_url=opts.base_url)
         if client.provider == "tencent_plan" and (opts.ask is not None or not sys.stdin.isatty()):
@@ -125,6 +133,7 @@ def chat(opts, client, store):
     from .memory import DEFAULT_DB
     from .session import Session
     session = Session(client, source=opts.robot, path=opts.snapshot, training=opts.training,
+                      metrics=opts.metrics, sim2real=opts.sim2real, mcp=opts.mcp,
                       sources=opts.sources,
                       db=":memory:" if opts.stateless else DEFAULT_DB, save_history=opts.save_history, store=store)
     try:

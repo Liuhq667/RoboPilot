@@ -52,6 +52,7 @@ def evaluate(output=print, *, json_output=False):
         robot = {"get_skill", "read_robot_status", "diagnose_robot"}
         lookup = {"search_knowledge"}
         training = "双足轮腿训练运维"
+        balance = {"get_imu_data", "get_motor_status", "get_error_logs"}
         cases = [
             ("模拟异常", {}, "机器人诊断", robot | lookup, ("8/10", "左臂 3、4", "revo2", "CANable"),
              {"read_robot_status": {"电机应答": "8/10"}, "diagnose_robot": {"状态": "发现异常"}}),
@@ -88,6 +89,24 @@ def evaluate(output=print, *, json_output=False):
              {"get_topic_frequency": {"频率 (Hz)": 100.0}}),
             ("数据源隔离", {"sources": Sources(logs="off", telemetry="off")}, "检查电机和系统日志",
              {"get_motor_status", "get_system_logs"}, ("未配置", "未采集")),
+            ("失衡动态补查", {}, "机器人突然失去平衡",
+             balance | {"get_topic_frequency", "get_serial_status", "get_service_status"},
+             ("左轮反馈超时", "话题到达频率", "无法判定根因"),
+             {"get_serial_status": {"状态": "USB 串口抖动"}}),
+            ("正常时不追加检查", {"sources": Sources(logs="healthy", telemetry="healthy")},
+             "机器人突然失去平衡", balance, ("没有触发补查", "模拟正常")),
+            ("YOLO 曲线", {}, "检查 YOLO 的 mAP 和训练曲线", {"inspect_metrics"},
+             ("过拟合", "54.0%", "epoch 4"), {"inspect_metrics": {"类型": "YOLO", "记录数": 8}}),
+            ("PPO 曲线", {}, "检查 PPO 训练曲线", {"inspect_metrics"},
+             ("回报上升但跌倒率也上升", "5.0% → 12.0%"), {"inspect_metrics": {"类型": "PPO"}}),
+            ("Sim2Real 差异", {}, "Sim2Real 检查", {"inspect_sim2real"},
+             ("观测顺序", "动作尺度", "12.4 ms", "不能据此批准"),
+             {"inspect_sim2real": {"状态": "优先复核", "来源": "Sim2Real 合成样例"}}),
+            ("训练与迁移联合检查", {}, "PPO 训练曲线和 Sim2Real 检查",
+             {"inspect_metrics", "inspect_sim2real"}, ("分别分析", "评估回报", "目标端")),
+            ("拒绝用样例填补缺失", {"metrics": Path(folder) / "absent.csv"},
+             "检查 PPO 训练曲线和 Sim2Real", {"inspect_metrics", "inspect_sim2real"},
+             ("无法解析训练曲线", "未指定 --sim2real"), {"inspect_sim2real": {"来源": "未配置"}}),
         ]
         if not json_output:
             output("离线验收 · 每题一次，计时含图编译、工具和首次加载，不含程序启动")
@@ -111,5 +130,5 @@ def evaluate(output=print, *, json_output=False):
     else:
         summary = f"延迟中位数 {middle:.1f} ms　P95 {p95:.1f} ms" if durations else "无可用耗时"
         output(f"验收 {passed}/{total}　{summary}")
-        output("这组小样本只验证固定用例。P95 取最近秩，本组等于最大值，不代表模型或机器人的性能。")
+        output("P95 使用最近秩法。这组小样本只验证固定的离线用例，不能代表模型或机器人的性能。")
     return passed == total

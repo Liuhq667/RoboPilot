@@ -13,6 +13,7 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
     && python -m pip check
 
 COPY robopilot/__init__.py robopilot/__main__.py robopilot/chooser.py robopilot/evaluation.py \
+     robopilot/planning.py robopilot/metrics.py robopilot/sim2real.py robopilot/mcp_bridge.py robopilot/mcp_demo.py \
      robopilot/transport.py robopilot/pc_tools.py \
      robopilot/catalog.py robopilot/graph.py robopilot/knowledge.py robopilot/memory.py robopilot/model_picker.py \
      robopilot/offline.py robopilot/privacy.py robopilot/profiles.py robopilot/providers.py \
@@ -24,6 +25,7 @@ COPY robopilot/__init__.py robopilot/__main__.py robopilot/chooser.py robopilot/
 COPY skills/robot.md skills/yolo.md skills/locomotion.md skills/operations.md ./skills/
 COPY knowledge/robot.md knowledge/yolo.md knowledge/locomotion.md knowledge/operations.md ./knowledge/
 COPY examples/robot.json examples/training.json examples/training_comparison.json examples/telemetry.json examples/robot-demo.log ./examples/
+COPY examples/sim2real.json examples/mcp.json examples/ppo.csv examples/yolo.csv ./examples/
 
 USER robopilot
 ENV HOME=/home/robopilot

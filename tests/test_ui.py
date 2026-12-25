@@ -76,7 +76,7 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(80, 24)) as pilot:
             self.assertIn("RoboPilot", app.query_one("#brand", Static).content)
             self.assertEqual({b.id for b in app.query("#home Button")},
-                             {"check", "logs", "ros", "robot", "yolo", "legs"})
+                             {"check", "logs", "ros", "robot", "yolo", "legs", "balance", "curves", "transfer"})
             await pilot.click("#logs")
             self.assertEqual(app.prompt.value, "检查系统日志、报错和服务状态")
             await pilot.click("#ros")
@@ -92,6 +92,21 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({key for key, _ in session.last["evidence"]}, set(CHECK_TOOLS))
             self.assertIn("左轮反馈超时", app.query_one(Markdown).source)
             self.assertTrue(app.prompt.has_focus)
+
+    async def test_analysis_presets_use_local_path_in_empty_online_app(self):
+        from unittest.mock import Mock
+        session = Session(db=":memory:", store=Mock(profiles=Mock(return_value=[])))
+        self.addCleanup(session.close)
+        app = PilotApp(session, chat_first=True)
+        async with app.run_test(size=(90, 26)) as pilot:
+            for button in ("balance", "curves", "transfer"):
+                await pilot.click("#" + button)
+                self.assertTrue(app.prompt.value.startswith("/check "))
+            await pilot.press("enter")
+            await completed(app, pilot)
+            self.assertIn("Sim2Real 合成样例", app.query_one(Markdown).source)
+            self.assertIn("12.4 ms", app.query_one(Markdown).source)
+            self.assertFalse(session.turns)
 
     async def test_compact_branding_and_billing(self):
         session = Session(Client("qwen", "qwen-plus", "test", "sample-fake-key"), db=":memory:")

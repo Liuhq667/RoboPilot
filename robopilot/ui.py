@@ -30,6 +30,9 @@ PROMPTS = {
     "check": CHECK_PROMPT,
     "logs": "检查系统日志、报错和服务状态",
     "ros": "检查 ROS 2 节点、日志与话题频率",
+    "balance": "/check 机器人突然失去平衡，请分析可能原因",
+    "curves": "/check PPO 训练曲线",
+    "transfer": "/check Sim2Real 检查",
 }
 BLOCKED = "疑似密钥，内容已拦截。请勿在对话框输入密钥。"
 
@@ -121,6 +124,10 @@ class PilotApp(App):
                         yield Button(id="robot")
                         yield Button(id="yolo")
                         yield Button(id="legs")
+                    with Horizontal(id="analysis"):
+                        yield Button(id="balance")
+                        yield Button(id="curves")
+                        yield Button(id="transfer")
                     yield Static("只读诊断   ·   运行环境与数据来源可用 /sources 查看", id="shortcuts")
             with Vertical(id="rail"):
                 yield Static("本轮执行", id="trace-title")
@@ -144,7 +151,7 @@ class PilotApp(App):
         self.reflow()
         client = getattr(self.session, "client", None)
         if client and self.session.mode == "live" and getattr(client, "profile_id", None):
-            self.status("此 API 已保存在本机，下次可直接选择。普通提问按量计费。")
+            self.status("已恢复连接。普通提问按量计费，可能包含已保存的相关记忆。")
         self.catalog_notice()
         self.prompt.focus()
         if self.chat_first and not client:
@@ -178,7 +185,7 @@ class PilotApp(App):
         small = width < 72 or height < 22
         tiny = width < 48 or height < 17
         self.screen.set_class(narrow, "narrow")
-        self.screen.set_class(height < 26, "short")
+        self.screen.set_class(height < 32, "short")
         self.screen.set_class(small, "small")
         self.screen.set_class(tiny, "tiny")
         labels = ("机器人诊断", "YOLO 评估", "训练分析")
@@ -190,6 +197,10 @@ class PilotApp(App):
             button.label = label
         for button, label in zip(self.query("#tasks Button"), tasks):
             button.label = label
+        lab = ("失衡", "PPO", "Sim2Real") if tiny else ("失衡排查", "PPO 曲线", "Sim2Real")
+        for button, label in zip(self.query("#analysis Button"), lab):
+            button.label = label
+            button.tooltip = "本地检查 · " + PROMPTS[button.id].removeprefix("/check ")
         self.prompt.placeholder = "输入问题，勿粘贴密钥" if tiny else "输入问题或 /help，勿粘贴密钥"
         rail = self.trace_open if self.trace_open is not None else self.steps > 0 and not narrow
         self.query_one("#rail").display = rail
@@ -451,7 +462,8 @@ class PilotApp(App):
             return
         self.prompt.value = PROMPTS[name]
         self.prompt.cursor_position = len(self.prompt.value)
-        self.status("任务已填入，可编辑后按回车发送。")
+        self.status("本地检查，不调用云模型。按回车运行。" if self.prompt.value.startswith("/check ")
+                    else "任务已填入，可编辑后按回车发送。")
 
     async def action_help(self) -> None:
         if not self.busy:
@@ -538,7 +550,8 @@ class PilotApp(App):
         if self.steps == 1:
             self.reflow()
         self.query_one("#trace-title", Static).update(f"本轮执行  /  {self.steps:02d}")
-        kind = {"决策": "plan", "执行": "run", "缺少证据": "issue"}.get(line.partition(" · ")[0], "")
+        kind = {"决策": "plan", "初始计划": "plan", "调整计划": "plan", "模型计划": "plan",
+                "执行": "run", "缺少证据": "issue", "证据不足": "issue"}.get(line.partition(" · ")[0], "")
         await self.trace_view.mount(Static(f"{self.steps:02d}  {line}", classes=f"step {kind}", markup=False))
         self.trace_view.scroll_end(animate=False)
         self.latest = line
@@ -573,7 +586,7 @@ class PilotApp(App):
                 heading = f"{client.label}  ·  请求 {self.session.model}  ·  接口返回 {reported}"
             await self.show_answer(text, label=heading)
             elapsed = monotonic() - self.started
-            detail = "   ·   可查看执行记录" if self.steps else ""
+            detail = "   ·   /plan 查看计划　/evidence 查看证据" if self.steps else ""
             self.status(f"已完成   {elapsed:.1f} s{detail}")
             if client and not self.operation.startswith("/") and not self.query_one("#meter").display:
                 usage = self.current_usage()
