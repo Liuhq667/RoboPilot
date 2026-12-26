@@ -5,9 +5,8 @@ from unicodedata import category
 
 from markdown_it import MarkdownIt
 from rich.cells import cell_len, set_cell_size
-from textual import work
+from textual import events, work
 from textual.app import App, ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
@@ -15,24 +14,13 @@ from textual.widgets import Button, Input, Markdown, Static
 
 from .transport import ChatError
 from .model_picker import ModelPicker
-from .operations import CHECK_PROMPT
+from .planning import LABELS
 from .settings_panel import SettingsPanel
 
 
 SOURCES = {
     "demo": "模拟故障", "healthy": "模拟正常", "file": "本地快照",
     "ros2": "ROS 2 只读", "socketcan": "CAN 只读",
-}
-PROMPTS = {
-    "robot": "请检查通用机器人状态，诊断故障并给出排查建议。",
-    "yolo": "全面检查本机电脑配置，评估是否适合训练 YOLO。",
-    "legs": "分析训练摘要，检查强化学习、模仿学习和策略部署。",
-    "check": CHECK_PROMPT,
-    "logs": "检查系统日志、报错和服务状态",
-    "ros": "检查 ROS 2 节点、日志与话题频率",
-    "balance": "/check 机器人突然失去平衡，请分析可能原因",
-    "curves": "/check PPO 训练曲线",
-    "transfer": "/check Sim2Real 检查",
 }
 BLOCKED = "疑似密钥，内容已拦截。请勿在对话框输入密钥。"
 
@@ -48,6 +36,34 @@ def parser() -> MarkdownIt:
 
 
 class Prompt(Input):
+    def _on_paste(self, event: events.Paste):
+        event.stop()
+        event.prevent_default()
+        content, event.text = event.text, ""
+        self.paste_text(content)
+
+    def action_paste(self):
+        self.paste_text(self.app.clipboard)
+
+    def paste_text(self, content):
+        if self.disabled or not content:
+            return
+        start, end = sorted(self.selection)
+        before, after = self.value[:start], self.value[end:]
+        lines = content.splitlines()
+        joined = " ".join(lines)
+        if len(before) + len(joined) + len(after) > 4000:
+            self.app.status("问题最多 4000 字，请缩短后再粘贴。草稿已保留。", "alert")
+            return
+        compact = "".join((" " if part.lower().startswith("sk-") else "") + part
+                          for part in map(str.strip, lines))
+        for value in (content, joined, compact):
+            if not self.app.session.safe(value) or not self.app.session.safe(before + value + after):
+                self.app.status(BLOCKED, "alert")
+                return
+        if joined:
+            self.replace(joined, start, end)
+
     def validate_value(self, value: str) -> str:
         clean = plain(value).replace("\n", " ")
         if value and (not self.app.session.safe(value) or (value != clean and not self.app.session.safe(clean))):
@@ -76,19 +92,6 @@ class PilotApp(App):
     TITLE = "RoboPilot"
     CSS_PATH = "ui.tcss"
     ENABLE_COMMAND_PALETTE = False
-    BINDINGS = [
-        ("f1", "help", "帮助"),
-        ("f2", "draft('robot')", "机器人诊断"),
-        ("f3", "draft('yolo')", "YOLO 评估"),
-        ("f4", "trace", "执行记录"),
-        ("f5", "draft('legs')", "训练分析"),
-        ("f6", "switch", "切换连接"),
-        ("f7", "draft('check')", "运维体检"),
-        ("f8", "preferences", "参数与预算"),
-        Binding("escape", "cancel", "停止后续调用", priority=True),
-        Binding("pageup", "page(-1)", "上页", priority=True),
-        Binding("pagedown", "page(1)", "下页", priority=True),
-    ]
 
     def __init__(self, session, *, chat_first=False, changes=None):
         super().__init__()
@@ -99,63 +102,56 @@ class PilotApp(App):
         self.connecting = False
         self.busy = False
         self.steps = 0
-        self.trace_open = None
+        self.trace_open = False
+        self.summary = None
         self.cancel_requested = False
 
     def compose(self) -> ComposeResult:
-        live = self.session.mode == "live"
         with Horizontal(id="header"):
             yield Static("◈  RoboPilot", id="brand")
-            yield Static("", id="mode", classes="live" if live else "", markup=False)
+            yield Static("", id="mode", markup=False)
+            yield Button("新对话", id="new-chat")
             yield Button("管理 API", id="manage-button")
             yield Button("设置", id="settings-button")
-        yield Static("", id="meter", markup=False)
-        with Horizontal():
-            with VerticalScroll(id="log"):
-                with Vertical(id="home"):
-                    yield Static(" ▄█▄ \n ▄█████████▄ \n▐█  ▀   ▀  █▌\n ▀█████████▀ ", id="bot")
-                    yield Static("今天想排查什么？", id="welcome")
-                    yield Static("选择一项检查，核对问题后按回车发送。", id="hint")
-                    with Horizontal(id="tasks"):
-                        yield Button(id="check")
-                        yield Button(id="logs")
-                        yield Button(id="ros")
-                    with Horizontal(id="start"):
-                        yield Button(id="robot")
-                        yield Button(id="yolo")
-                        yield Button(id="legs")
-                    with Horizontal(id="analysis"):
-                        yield Button(id="balance")
-                        yield Button(id="curves")
-                        yield Button(id="transfer")
-                    yield Static("只读诊断   ·   运行环境与数据来源可用 /sources 查看", id="shortcuts")
-            with Vertical(id="rail"):
-                yield Static("本轮执行", id="trace-title")
-                yield VerticalScroll(id="trace")
-        intro = "在线计费，模型接收上下文和读数" if live else "离线只读 · /sources 数据来源"
-        yield Static(intro, id="status", markup=False)
-        with Horizontal(id="compose"):
-            yield Prompt(placeholder="输入问题或 /help，勿粘贴密钥", id="prompt", select_on_focus=False)
-            yield Button("发送 ↵", id="send")
-        with Horizontal(id="model-row"):
-            yield Button("选择模型 ▾", id="models-button")
-            yield Button("＋ 添加 API", id="add-api")
-            yield Static("", id="keys")
-            yield Button("执行记录", id="trace-button")
+        with Vertical(id="desk"):
+            with Vertical(id="home"):
+                yield Static("     ╷     \n╭────┴────╮\n│  ▰   ▰  │\n╰─────────╯", id="bot")
+                yield Static("今天想排查什么？", id="welcome")
+                yield Static("", id="hint", markup=False)
+            with Horizontal(id="conversation"):
+                yield VerticalScroll(id="log")
+                with Vertical(id="rail"):
+                    yield Static("本轮执行", id="trace-title")
+                    yield VerticalScroll(id="trace")
+            with Vertical(id="dock"):
+                with Horizontal(id="status-row"):
+                    yield Static("", id="status", markup=False)
+                    yield Button("执行记录", id="trace-button")
+                with Vertical(id="composer"):
+                    yield Prompt(placeholder="描述问题，勿粘贴密钥", id="prompt", select_on_focus=False)
+                    with Horizontal(id="model-row"):
+                        yield Button("选择模型 ▾", id="models-button")
+                        yield Button("＋ 添加 API", id="add-api")
+                        yield Static("", id="space")
+                        yield Button("发送", id="send")
+                        yield Button("停止", id="stop")
+                yield Static("", id="meter", markup=False)
 
     def on_mount(self) -> None:
         self.prompt = self.query_one(Prompt)
         self.log_view = self.query_one("#log", VerticalScroll)
         self.trace_view = self.query_one("#trace", VerticalScroll)
+        for button in self.query(Button):
+            button.active_effect_duration = 0
         self.timer = self.set_interval(0.25, self.tick, pause=True)
         self.reflow()
         client = getattr(self.session, "client", None)
         if client and self.session.mode == "live" and getattr(client, "profile_id", None):
-            self.status("已恢复连接。普通提问按量计费，可能包含已保存的相关记忆。")
+            self.status("已恢复上次连接，提问可能包含对话和相关记忆。")
         self.catalog_notice()
         self.prompt.focus()
         if self.chat_first and not client:
-            self.status("可先用 /check 做本地诊断。")
+            self.status("")
             try:
                 profiles = self.session.store.profiles()
                 if profiles:
@@ -168,12 +164,6 @@ class PilotApp(App):
         if hasattr(self, "prompt") and not isinstance(self.screen, ModalScreen):
             self.reflow(event.size)
 
-    def check_action(self, action, parameters):
-        if self.screen_stack and isinstance(self.screen, ModalScreen) and action in (
-                "switch", "preferences", "cancel", "page", "help", "draft", "trace"):
-            return False
-        return super().check_action(action, parameters)
-
     def on_unmount(self) -> None:
         self.cancel_requested = True
         self._drafts.clear()
@@ -181,73 +171,66 @@ class PilotApp(App):
 
     def reflow(self, size=None) -> None:
         width, height = size or self.size
-        narrow = width < 108
         small = width < 72 or height < 22
         tiny = width < 48 or height < 17
-        self.screen.set_class(narrow, "narrow")
-        self.screen.set_class(height < 32, "short")
-        self.screen.set_class(small, "small")
-        self.screen.set_class(tiny, "tiny")
-        labels = ("机器人诊断", "YOLO 评估", "训练分析")
-        tasks = ("运维体检", "日志排查", "ROS 2 检查")
-        if small:
-            labels = ("诊断", "YOLO", "训练")
-            tasks = ("体检", "日志" if tiny else "日志排查", "ROS 2")
-        for button, label in zip(self.query("#start Button"), labels):
-            button.label = label
-        for button, label in zip(self.query("#tasks Button"), tasks):
-            button.label = label
-        lab = ("失衡", "PPO", "Sim2Real") if tiny else ("失衡排查", "PPO 曲线", "Sim2Real")
-        for button, label in zip(self.query("#analysis Button"), lab):
-            button.label = label
-            button.tooltip = "本地检查 · " + PROMPTS[button.id].removeprefix("/check ")
-        self.prompt.placeholder = "输入问题，勿粘贴密钥" if tiny else "输入问题或 /help，勿粘贴密钥"
-        rail = self.trace_open if self.trace_open is not None else self.steps > 0 and not narrow
-        self.query_one("#rail").display = rail
-        self.log_view.display = not (rail and narrow)
-        self.query_one("#brand", Static).update("RoboPilot" if tiny else "◈  RoboPilot")
-        self.query_one("#manage-button").display = width >= 56
-        self.query_one("#trace-button").display = width >= 61 and self.steps > 0
-        self.query_one("#trace-button", Button).label = "返回对话" if not self.log_view.display else "执行记录"
-        self.query_one("#add-api", Button).label = "＋ API" if width < 45 else "＋ 添加 API"
-        self.query_one("#mode").set_class(self.session.mode == "live", "live")
-        self.query_one("#settings-button", Button).display = width >= 52
-        self.query_one("#robot").tooltip = "机器人数据源 · " + SOURCES.get(self.session.source, "未知来源")
-        source = getattr(self.session, "source_label", SOURCES.get(self.session.source, "未知来源"))
-        mode = "在线计费" if self.session.mode == "live" else "离线"
+        narrow = width < 108
+        home = self.query_one("#home").display
+        side = max(0, (width - (86 if home else 124)) // 2)
+        self.query_one("#desk").styles.margin = (0, side)
+        live = self.session.mode == "live"
         client = getattr(self.session, "client", None)
         waiting = self.chat_first and not client
+        for name, flag in (("narrow", narrow), ("short", height < 25), ("small", small),
+                           ("tiny", tiny), ("welcome", home)):
+            self.screen.set_class(flag, name)
+        self.query_one("#conversation").display = not home
+        self.query_one("#new-chat").display = not home
+        self.query_one("#new-chat", Button).label = "新建" if width < 48 else "新对话"
+        self.query_one("#manage-button").display = width >= 56
+        for control in ("#new-chat", "#manage-button", "#settings-button", "#models-button", "#add-api"):
+            self.query_one(control).disabled = self.busy
+        running = self.busy and not self.connecting
+        self.query_one("#send").display = not running
+        self.query_one("#stop").display = running
+        self.query_one("#stop").disabled = self.cancel_requested
+        self.query_one("#rail").display = rail = bool(self.steps and self.trace_open)
+        self.log_view.display = not (rail and narrow)
+        self.query_one("#trace-button").display = self.steps > 0
+        self.query_one("#trace-button", Button).label = (
+            "返回对话" if rail and narrow else "收起记录" if rail else "执行记录")
+        self.query_one("#brand", Static).update("RoboPilot" if tiny else "◈  RoboPilot")
+        self.query_one("#add-api", Button).label = "API" if width < 36 else "＋ API" if width < 54 else "＋ 添加 API"
+        self.query_one("#add-api").display = not client
+        self.prompt.placeholder = "输入问题，勿粘贴密钥" if tiny else "描述现象或粘贴报错信息，勿粘贴密钥"
+        source = getattr(self.session, "source_label", SOURCES.get(self.session.source, "未知来源"))
         model_button = self.query_one("#models-button", Button)
-        model_name = self.session.model if client else "选择模型"
-        room = max(10, min(width - (20 if width < 61 else 32), 40))
-        model_button.label = (model_name if cell_len(model_name) <= room else
-                              set_cell_size(model_name, room-1) + "…") + " ▾"
-        model_button.tooltip = model_name
-        self.query_one("#hint", Static).update("点击下方「添加 API」，添加后可直接选择模型。" if waiting
-                                               else "选择一项检查，或直接输入问题。")
-        if waiting:
-            mode = "未选模型"
-            choices = ("",)
-        elif client and self.session.mode == "live":
-            model = self.session.model
-            received = client.reported_model
-            status = "未确认" if not received else ("已回报" if received == model else f"返回 {received}")
+        model = self.session.model if client else "选择模型"
+        room = max(4, min(width - (20 if tiny else 24), 44))
+        model_button.label = (model if cell_len(model) <= room else set_cell_size(model, room-1) + "…") + " ▾"
+        model_button.tooltip = model
+        state = "在线计费" if live else "未选模型" if waiting else "离线"
+        mode = self.query_one("#mode", Static)
+        mode.set_class(live, "live")
+        if client and live:
             connection = getattr(client, "connection_name", "") or client.label
-            name = f"{connection} · {model}"
-            choices = (f"{name} · {status}  /  {source}", f"{name} · {status}", name, connection, model)
-            self.query_one("#mode", Static).tooltip = "输入 /model 查看完整请求和接口返回的型号"
+            choices = (f"{connection} · {model}  /  {source}", f"{connection} · {model}", connection)
+            mode.tooltip = f"请求 {model} · 接口返回 {client.reported_model or '未确认'} · {source}"
         else:
-            choices = (f"{self.session.model}   /   {source}", source, "/sources")
-        reserved = 14 if tiny else (25 if small else 30)
-        suffix = (" · " if tiny else " ● " if width < 90 else "   ● ") + mode
-        limit = width - reserved - (12 if width >= 52 else 0) - cell_len(suffix)
-        detail = next((s for s in choices if cell_len(s) <= limit), "")
-        if not detail and client and limit >= 5:
-            detail = set_cell_size(choices[-1], limit - 1) + "…"
-        title = detail + suffix if detail else mode
-        self.query_one("#mode", Static).update(title)
+            choices = ({"模拟故障": "故障样例", "模拟正常": "正常样例"}.get(source, source),)
+            mode.tooltip = source
+        limit = width - 44 - (12 if width >= 56 else 0) - (0 if home else 9)
+        detail = next((item for item in choices if cell_len(item) <= limit), "")
+        mode.update(f"{detail}   ·   {state}" if detail else state)
+        if waiting:
+            hint = "添加 API 后，我可以帮你分析日志、设备状态和训练记录。"
+        elif live:
+            hint = "提问会将上下文和工具结果发送给所选模型。"
+        else:
+            hint = "试着问我「机器人为什么突然失去平衡？」"
+        self.query_one("#hint", Static).update(hint)
         self.update_meter(width, height)
-        self.query_one("#keys", Static).update("Esc 停止" if self.busy else "")
+        if self.summary:
+            self.render_summary(width)
 
     def current_usage(self):
         try:
@@ -263,12 +246,12 @@ class PilotApp(App):
             return
         usage = self.current_usage()
         thinking = "深度思考开" if getattr(getattr(self.session, "client", None), "thinking", False) else "深度思考关"
-        parts = [thinking, usage, "/usage 用量明细"]
+        parts = [thinking, usage]
         line = "   ·   ".join(filter(None, parts))
         if cell_len(line) > width - 4:
             line = f"{thinking}  {usage}"
         if cell_len(line) > width - 4:
-            line = f"{thinking}  /usage 明细"
+            line = f"{thinking}  ·  详细用量见设置"
         meter.update(line)
 
     def catalog_notice(self):
@@ -278,9 +261,21 @@ class PilotApp(App):
             self.status(plain(notice), "alert")
 
     def status(self, text: str, style: str = "") -> None:
+        self.summary = None
         line = self.query_one("#status", Static)
         line.set_classes(style)
         line.update(text)
+        self.query_one("#status-row").display = bool(text or self.steps)
+
+    def render_summary(self, width):
+        label, rounds, count, elapsed = self.summary
+        if width >= 68:
+            text = f"{label}  ·  {rounds} 轮决策  ·  {count} 项独立调用  ·  {elapsed:.1f} s"
+        elif width >= 42:
+            text = f"{label} · {count} 项调用 · {elapsed:.1f} s"
+        else:
+            text = f"{label} · {count} 项"
+        self.query_one("#status", Static).update(text)
 
     def tick(self) -> None:
         elapsed = monotonic() - self.started
@@ -293,6 +288,7 @@ class PilotApp(App):
     def action_cancel(self) -> None:
         if self.busy and not self.connecting and not self.cancel_requested:
             self.cancel_requested = True
+            self.query_one("#stop").disabled = True
             getattr(self.session, "cancel", lambda: None)()
             self.tick()
 
@@ -394,6 +390,7 @@ class PilotApp(App):
             return
         self.busy = self.connecting = True
         self.prompt.disabled = self.query_one("#send").disabled = True
+        self.reflow()
         self.status("正在删除本机连接…" if action == "delete" else "正在载入连接和模型清单…")
         store = self.session.store
 
@@ -414,7 +411,7 @@ class PilotApp(App):
                     return
                 self._switch_connection(client)
                 self.chat_first = True
-                self.steps, self.trace_open = 0, None
+                self.steps, self.trace_open = 0, False
                 await self.trace_view.remove_children()
                 await self.log_view.remove_children(".role, .question, .answer, .error")
                 self.query_one("#home").display = True
@@ -422,8 +419,12 @@ class PilotApp(App):
                     if self.pending_changes:
                         self.session.configure(**self.pending_changes)
                         self.pending_changes.clear()
-                    saved = "API 已保存" if client.profile_id else "已连接"
-                    self.status(f"{saved} · {client.connection_name} · {client.model}　点下方模型名可切换，发送问题按量计费。")
+                    if action == "restore":
+                        self.status("")
+                    elif action == "add":
+                        self.status("API 已保存，已选中 " + client.model)
+                    else:
+                        self.status("已切换连接，已开启新对话。")
                     self.catalog_notice()
                 else:
                     self.status("已删除此 API 和本机凭据。请重新选择模型。")
@@ -443,39 +444,19 @@ class PilotApp(App):
         self.run_worker(apply(), name="更新模型连接")
 
     def action_trace(self) -> None:
-        if not self.steps:
-            self.status("尚无执行记录。提交问题后按 F4 查看。")
-            return
-        self.trace_open = not self.query_one("#rail").display
-        self.reflow()
-
-    def action_page(self, direction: int) -> None:
-        view = self.log_view if self.log_view.display else self.trace_view
-        view.scroll_relative(y=direction * max(1, view.size.height - 2), animate=False)
-
-    def action_draft(self, name: str) -> None:
-        if self.busy:
-            return
-        self.prompt.focus()
-        if self.prompt.value.strip() and self.prompt.value not in PROMPTS.values():
-            self.status("保留了当前草稿。清空输入框后即可填入示例。")
-            return
-        self.prompt.value = PROMPTS[name]
-        self.prompt.cursor_position = len(self.prompt.value)
-        self.status("本地检查，不调用云模型。按回车运行。" if self.prompt.value.startswith("/check ")
-                    else "任务已填入，可编辑后按回车发送。")
-
-    async def action_help(self) -> None:
-        if not self.busy:
-            self.query_one("#home").display = False
-            if not self.log_view.display:
-                self.action_trace()
-            await self.show_answer(self.session.commands(), label="使用帮助")
-            self.prompt.focus()
+        if self.steps:
+            self.trace_open = not self.trace_open
+            self.reflow()
+            if not self.busy:
+                self.prompt.focus()
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "send":
             await self.submit()
+        elif event.button.id == "stop":
+            self.action_cancel()
+        elif event.button.id == "new-chat":
+            await self.submit("/new")
         elif event.button.id == "models-button":
             self.action_switch()
         elif event.button.id in ("manage-button", "add-api"):
@@ -484,8 +465,6 @@ class PilotApp(App):
             self.action_trace()
         elif event.button.id == "settings-button":
             self.action_preferences()
-        else:
-            self.action_draft(event.button.id)
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input is self.prompt:
@@ -498,6 +477,9 @@ class PilotApp(App):
         if text == "/exit":
             getattr(self.session, "cancel", lambda: None)()
             self.exit()
+            return
+        if len(text) > 4000:
+            self.status("问题最多 4000 字，请缩短后再发送。", "alert")
             return
         if self.chat_first and not self.session.client and not text.startswith("/"):
             self.status("草稿已保留。请先选择模型或添加 API，确认后再发送。")
@@ -515,12 +497,12 @@ class PilotApp(App):
         self.operation = text.partition(" ")[0]
         self.previous_chat = getattr(self.session, "chat_id", None)
         self.steps = 0
-        self.trace_open = None
+        self.trace_open = False
+        self.query_one("#home").display = False
         self.reflow()
         self.latest = "正在处理…"
         self.tick()
         self.timer.resume()
-        self.query_one("#home").display = False
         await self.trace_view.remove_children()
         await self.log_view.mount(Static("你   " + text, classes="question", markup=False))
         self.log_view.scroll_end(animate=False)
@@ -535,6 +517,8 @@ class PilotApp(App):
                 raise ChatError("界面已关闭，停止后续调用。")
 
         try:
+            if self.cancel_requested:
+                raise ChatError("已取消后续步骤。")
             answer = self.session.ask(text, emit)
             self.post_message(Completed(answer))
         except ChatError as error:
@@ -550,18 +534,30 @@ class PilotApp(App):
         if self.steps == 1:
             self.reflow()
         self.query_one("#trace-title", Static).update(f"本轮执行  /  {self.steps:02d}")
+        phase, _, detail = line.partition(" · ")
         kind = {"决策": "plan", "初始计划": "plan", "调整计划": "plan", "模型计划": "plan",
-                "执行": "run", "缺少证据": "issue", "证据不足": "issue"}.get(line.partition(" · ")[0], "")
+                "执行": "run", "缺少证据": "issue", "证据不足": "issue"}.get(phase, "")
         await self.trace_view.mount(Static(f"{self.steps:02d}  {line}", classes=f"step {kind}", markup=False))
         self.trace_view.scroll_end(animate=False)
-        self.latest = line
+        if phase == "执行":
+            self.latest = "正在执行 · " + LABELS.get(detail.removesuffix("()"), detail)
+        elif phase == "决策":
+            self.latest = f"{detail} · 正在判断下一步"
+        elif phase == "选择":
+            self.latest = "准备调用 " + "、".join(LABELS.get(name, name) for name in detail.split(" + "))
+        else:
+            self.latest = line
         self.tick()
 
     async def show_answer(self, text: str, label: str = "RoboPilot") -> None:
         heading = Static(label, classes="role", markup=False)
         answer = Markdown(text, parser_factory=parser, open_links=False, classes="answer")
         await self.log_view.mount(heading, answer)
-        self.call_after_refresh(heading.scroll_visible, top=True, animate=False)
+        questions = self.log_view.query(".question")
+        anchor = heading
+        if questions and questions.last().size.height <= max(1, self.log_view.size.height // 4):
+            anchor = questions.last()
+        self.call_after_refresh(anchor.scroll_visible, top=True, animate=False)
 
     async def on_completed(self, message: Completed) -> None:
         self.timer.pause()
@@ -573,24 +569,30 @@ class PilotApp(App):
                                   (switched and self.operation in ("/resume", "/delete"))):
             await self.log_view.remove_children(".role, .question, .answer, .error")
         if not self.log_view.display:
-            self.action_trace()
+            self.trace_open = False
+            self.log_view.display = True
         if message.error:
             await self.log_view.mount(Static(text, classes="error", markup=False))
             self.log_view.scroll_end(animate=False)
             self.status("本轮已停止，可以重新提问。", "alert")
+        elif self.operation == "/new":
+            self.query_one("#home").display = True
+            self.status("")
         else:
             client = getattr(self.session, "client", None)
+            result = getattr(self.session, "last", None) if self.steps else None
+            online = result.get("online") if result else False
             heading = "RoboPilot"
-            if client and not self.operation.startswith("/"):
+            if client and online:
                 reported = client.reported_model or "未确认"
-                heading = f"{client.label}  ·  请求 {self.session.model}  ·  接口返回 {reported}"
+                heading += f"   ·   {client.label}   ·   {self.session.model}"
+                if reported != self.session.model:
+                    heading += f"   ·   接口返回 {reported}"
             await self.show_answer(text, label=heading)
             elapsed = monotonic() - self.started
-            detail = "   ·   /plan 查看计划　/evidence 查看证据" if self.steps else ""
-            self.status(f"已完成   {elapsed:.1f} s{detail}")
-            if client and not self.operation.startswith("/") and not self.query_one("#meter").display:
-                usage = self.current_usage()
-                self.status(usage if 0 < cell_len(usage) <= self.size.width - 2 else "/usage 查看用量")
+            self.status("已完成" if self.steps else "")
+            if result:
+                self.summary = ("已完成" if online else "本地检查", result["rounds"], len(result["evidence"]), elapsed)
             if self.operation == "/refresh-models":
                 self.catalog_notice()
         self.busy = False

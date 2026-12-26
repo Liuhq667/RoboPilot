@@ -297,3 +297,42 @@ class ChooserTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("测试连接", screen)
             await pilot.click("#cancel")
             self.assertEqual(app.results, [None])
+
+    async def test_recipient_and_actions_stay_visible_on_small_terminal(self):
+        app = Harness()
+        async with app.run_test(size=(32, 12)) as pilot:
+            panel = app.panel
+            panel.key.value = KEY
+            await pilot.pause()
+            self.assertIn("api.openai.com", app.view())
+            panel.provider.value = "custom"
+            panel.url.value = "https://api.example.com/v1"
+            panel.name_field.focus()
+            await pilot.pause()
+            self.assertIn("api.example.com", app.view())
+            self.assertNotIn(KEY, app.view())
+            panel.model.value = "invalid model"
+            await pilot.click("#confirm")
+            self.assertIn("api.example.com", app.view())
+            self.assertIn("保存", app.view())
+            await pilot.click("#cancel")
+            self.assertEqual(app.results, [None])
+            self.assertFalse(panel.key._secret)
+
+    async def test_custom_api_warning_does_not_push_save_or_cancel_off_screen(self):
+        app = Harness()
+        async with app.run_test(size=(44, 20)) as pilot:
+            panel = app.panel
+            panel.key.value = KEY
+            panel.provider.value = "custom"
+            panel.url.value = "https://custom.example.com/v1"
+            await pilot.pause()
+            panel.warn("无法连接服务，请检查连接地址和代理设置后重试。")
+            for width, height in ((44, 20), (68, 20), (55, 23), (80, 30)):
+                await pilot.resize_terminal(width, height)
+                await pilot.pause()
+                view = app.view()
+                self.assertIn("custom.example.com", view)
+                self.assertIn("取消", view)
+                self.assertIn("保存", view)
+                self.assertNotIn(KEY, view)

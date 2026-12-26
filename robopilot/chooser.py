@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from textual import constants, events
 from textual.app import ComposeResult
+from textual.content import Content
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Select, Static
@@ -115,24 +116,24 @@ class ConnectionPanel(ModalScreen[dict | None]):
 
     BINDINGS = [("escape", "cancel", "取消")]
     CSS = """
-    ConnectionPanel { align: center middle; background: #000000 65%; }
+    ConnectionPanel { align: center middle; background: #03070c 72%; }
     ConnectionPanel #connection-box {
         height: auto; width: 70; max-width: 100%; max-height: 100%;
-        border: round #476981; background: #131f2c; padding: 1 2; color: #e0e9f3;
+        border: round #405b74; background: #172331; padding: 1 2; color: #e0e9f3;
     }
     ConnectionPanel #connection-title { text-style: bold; color: #64e0cd; margin-bottom: 1; }
     ConnectionPanel #connection-scroll { height: auto; scrollbar-size: 1 1; }
     ConnectionPanel #connection-list, ConnectionPanel #connection-form,
     ConnectionPanel #connection-delete, ConnectionPanel #custom-fields { height: auto; }
-    ConnectionPanel .caption { color: #9ec0e9; }
+    ConnectionPanel .caption { color: #97baff; }
     ConnectionPanel .muted { color: #afc5d9; }
     ConnectionPanel .inline { height: auto; align-vertical: middle; }
     ConnectionPanel #api-key, ConnectionPanel #provider, ConnectionPanel #provider-search { width: 1fr; }
     ConnectionPanel #test, ConnectionPanel #provider { margin-left: 1; }
     ConnectionPanel #test { padding: 0 1; color: #97d5ff; }
-    ConnectionPanel #target { color: #64e0cd; margin-bottom: 1; }
+    ConnectionPanel #target { color: #64e0cd; margin-top: 1; max-height: 3; text-overflow: ellipsis; }
     ConnectionPanel Input, ConnectionPanel SelectCurrent {
-        background: #0c141f; border: round #37516b; padding: 0 1;
+        background: #101720; border: round #405b74; padding: 0 1;
     }
     ConnectionPanel Input:focus, ConnectionPanel Select:focus SelectCurrent { border: round #64e0cd; }
     ConnectionPanel Input>.input--placeholder { color: #8da9bf; }
@@ -146,7 +147,7 @@ class ConnectionPanel(ModalScreen[dict | None]):
     ConnectionPanel Button:hover, ConnectionPanel Button:focus { background: #365472; }
     ConnectionPanel .delete { color: #ffbda9; margin-left: 1; padding: 0 1; }
     ConnectionPanel #delete-target { margin-bottom: 1; }
-    ConnectionPanel #warning { color: #ffca76; height: auto; }
+    ConnectionPanel #warning { color: #ffca76; height: auto; max-height: 3; text-overflow: ellipsis; }
     ConnectionPanel #connection-actions { height: auto; align: right middle; margin-top: 1; }
     ConnectionPanel #connection-actions Button { margin-left: 1; }
     ConnectionPanel #confirm, ConnectionPanel #new { color: #101720; background: #64e0cd; }
@@ -156,12 +157,23 @@ class ConnectionPanel(ModalScreen[dict | None]):
     ConnectionPanel #remove:focus, ConnectionPanel #remove:hover { background: #d25550; }
     ConnectionPanel.compact #connection-box { padding: 0 1; }
     ConnectionPanel.compact #connection-title { margin-bottom: 0; }
+    ConnectionPanel.compact #target { margin-top: 0; }
+    ConnectionPanel.form #connection-box { height: 100%; max-height: 28; }
+    ConnectionPanel.form.custom #connection-box { max-height: 36; }
+    ConnectionPanel.form.compact #connection-box { max-height: 18; }
+    ConnectionPanel.form.compact.custom #connection-box { max-height: 25; }
+    ConnectionPanel.form #connection-scroll { height: 1fr; }
     ConnectionPanel.compact Input, ConnectionPanel.compact SelectCurrent, ConnectionPanel.compact Select {
         border: none !important; height: 1; background: #233547;
     }
     ConnectionPanel.compact Input:focus, ConnectionPanel.compact Select:focus SelectCurrent { background: #30556a; }
     ConnectionPanel.compact Input, ConnectionPanel.compact Select { margin-bottom: 1; }
     ConnectionPanel.compact #test { margin-bottom: 1; }
+    ConnectionPanel.short-form #connection-actions { margin-top: 0; }
+    ConnectionPanel.short-form #target, ConnectionPanel.short-form #warning { max-height: 2; }
+    ConnectionPanel.short-form Input, ConnectionPanel.short-form Select, ConnectionPanel.short-form #test {
+        margin-bottom: 0;
+    }
     ConnectionPanel.narrow #provider-row { layout: vertical; }
     ConnectionPanel.narrow #provider { margin-left: 0; }
     ConnectionPanel.compact Button { height: 1; padding: 0 1; }
@@ -186,7 +198,6 @@ class ConnectionPanel(ModalScreen[dict | None]):
             yield Static("", id="connection-title")
             with VerticalScroll(id="connection-scroll"):
                 with Vertical(id="connection-list"):
-                    yield Static("已保存的连接", classes="muted")
                     for index, profile in enumerate(self.profiles):
                         with Horizontal(classes="api-row"):
                             with Vertical(classes="api-desc"):
@@ -200,7 +211,7 @@ class ConnectionPanel(ModalScreen[dict | None]):
                         yield Button("测试连接", id="test", disabled=self.probe is None)
                     yield Static("服务商", classes="caption")
                     with Horizontal(id="provider-row", classes="inline"):
-                        yield PublicField(id="provider-search", placeholder="搜索服务商或英文别名")
+                        yield PublicField(id="provider-search", placeholder="搜索服务商")
                         yield Select([(label, key) for key, label in self.services.items()],
                                      value="auto", prompt="选择服务商", id="provider")
                     with Vertical(id="custom-fields"):
@@ -208,14 +219,14 @@ class ConnectionPanel(ModalScreen[dict | None]):
                         yield PublicField(id="url", placeholder="https://api.example.com/v1")
                         yield Static("模型 ID · 选填", classes="caption")
                         yield PublicField(id="model", placeholder="留空从模型清单中选择")
-                    yield Static("", id="target", markup=False)
                     yield Static("连接名称 · 选填", classes="caption")
                     yield PublicField(id="connection", placeholder="留空使用服务商名称")
-                    yield Static("密钥存入本机 Windows 凭据管理器。\n测试或保存时仅向所选服务查询模型清单。", classes="muted")
+                    yield Static("密钥保存在本机 Windows 凭据管理器。\n测试和保存只向下方服务查询模型清单。", classes="muted")
                 with Vertical(id="connection-delete"):
                     yield Static("", id="delete-target", markup=False)
                     yield Static("将从本机移除这条连接和凭据，服务商的密钥仍有效。", classes="muted")
                 yield Static("", id="unavailable", classes="muted")
+            yield Static("", id="target", markup=False)
             yield Static("", id="warning", markup=False)
             with Horizontal(id="connection-actions"):
                 yield Button("取消", id="cancel")
@@ -251,7 +262,8 @@ class ConnectionPanel(ModalScreen[dict | None]):
         self.set_class(size.width < 52, "narrow")
         for control in self.query("Input, Select"):
             control.compact = compact
-        self.query_one("#connection-scroll").styles.max_height = max(2, size.height - (7 if compact else 12))
+        self.set_class(size.height < 18, "short-form")
+        self.query_one("#connection-scroll").styles.max_height = max(2, size.height - (5 if compact else 10))
 
     def _show(self, mode):
         self.key.clear_secret()
@@ -261,6 +273,8 @@ class ConnectionPanel(ModalScreen[dict | None]):
                       if not CAN_SAVE else "请关闭 Textual 调试和日志后再输入密钥。")
             self.query_one("#unavailable", Static).update(reason)
         self.mode = mode
+        self.set_class(mode == "form", "form")
+        self.query_one("#target").display = mode == "form"
         self.warn("")
         self.query_one("#connection-title", Static).update(
             {"list": "管理 API", "form": "添加 API", "delete": "删除此 API？", "unavailable": "添加 API"}[mode])
@@ -281,6 +295,7 @@ class ConnectionPanel(ModalScreen[dict | None]):
     def warn(self, message):
         warning = self.query_one("#warning", Static)
         warning.display = bool(message)
+        warning.tooltip = Content(message) if message else None
         warning.update(message)
 
     def _provider(self):
@@ -310,6 +325,7 @@ class ConnectionPanel(ModalScreen[dict | None]):
         if self.mode != "form":
             return
         custom = self.provider.value == "custom"
+        self.set_class(custom, "custom")
         self.query_one("#custom-fields").display = custom
         provider = self._provider()
         if provider in ENDPOINTS:
@@ -324,7 +340,9 @@ class ConnectionPanel(ModalScreen[dict | None]):
                 text = "请输入可信的 HTTPS 服务地址"
         else:
             text = "请手动选择服务商" if self.key._secret else "自动识别仅在本机进行"
-        self.query_one("#target", Static).update(text)
+        target = self.query_one("#target", Static)
+        target.tooltip = Content(text)
+        target.update(text)
 
     def on_select_changed(self, event: Select.Changed):
         event.stop()

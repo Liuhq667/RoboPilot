@@ -20,40 +20,38 @@ from .mcp_bridge import load_mcp_tools
 from . import planning
 
 
-HELP = """### 命令速查
+HELP = """### 排查问题
 
-| 用途 | 输入 |
-|---|---|
-| 演示题目 | /demo |
-| 数据来源 | /sources　/check 本地整机体检　/check 错误日志 |
-| 切换模拟场景 | /sample healthy 正常　/sample demo 故障 |
-| 快捷体验 | F2 机器人诊断　F3 YOLO　F5 训练分析　F7 运维体检 |
-| 服务和模型 | /model 查看　/models 清单　/model 模型ID 切换 |
-| 自定义设置 | F8 设置　/settings 查看　/limits 0 0 4096 |
-| 深度思考 | /thinking on 或 /thinking off，按模型保存 |
-| 本机计量 | /usage 统计　/budget 金额（0 关闭月预算） |
-| 每百万 Token 单价 | /price 输入单价 输出单价　/price auto 恢复自动 |
-| 切换连接 | F6 打开模型列表，同一 API 保留对话，切换 API 新开对话 |
-| 更新清单 | /refresh-models 只向当前服务查询模型列表 |
-| 工具和流程 | /tools　/skills　/skill locomotion |
-| 本地检索 | /search 关节离线 |
-| 上一题 | /trace 过程　/evidence 读数 |
-| 任务规划 | /plan 机器人为什么突然失去平衡　/plan 查看上题执行情况 |
-| 训练与迁移 | /check YOLO 训练曲线　/check PPO 训练曲线　/check Sim2Real 检查 |
-| 本机 MCP | /mcp 查看已启用工具　/mcp 工具名 运行 |
-| 当前对话 | /history　/new　/clear |
-| 长期偏好 | /remember 优先列出异常项　/memory　/forget 编号 |
-| 分类记忆 | /remember 设备 训练机 = RTX 4060　/recall 显卡　/forget F1 |
-| 其他类别 | 同类同名记录会更新。还支持 故障、方案、项目 |
-| 历史归档 | /sessions　/resume 编号　/delete 编号 |
-| 帮助和退出 | /help　/exit |
+直接描述遇到的故障，或发送 `/check 机器人诊断` 做本地检查。用 `/sources` 核对数据来源。
 
-除刷新模型列表外，斜杠命令不调用云模型。/new 切换到新会话，/clear 同时删除当前会话的本地归档。
-归档默认关闭，启动时加 --save-history 开启。
-仅 /remember 写入长期记忆。在线模式携带当前连接的固定偏好及最多三条相关分类记忆。
-每题模型请求和工具次数默认不限。重复查询会结束补查，Esc 可取消后续步骤。
-在线费用为本机估算，切换同一连接下的模型共享月预算。
-请勿输入敏感信息。"""
+- 示例 `/demo`　体检 `/check`　日志 `/check 错误日志`
+- 切换模拟场景　正常 `/sample healthy`　故障 `/sample demo`
+- 预览计划 `/plan 机器人失去平衡`　查看上次计划 `/plan`
+- 查看“执行记录”或输入 `/trace`，用 `/evidence` 核对读数
+- 训练与迁移　`/check PPO 训练曲线`　`/check Sim2Real 检查`
+- 工具与技能　`/tools`　`/skills`　`/skill locomotion`　`/search 关节离线`
+- 本机 MCP　列表 `/mcp`　运行 `/mcp 工具名`
+
+### 模型与费用
+
+点输入框下方的模型名切换型号。同一 API 保留对话、共享月预算，切换 API 会新开对话。
+在线提问可能计费。点“停止”可取消后续步骤，已发出的请求无法撤回。请勿在对话中输入密钥。
+
+- 当前型号 `/model`　清单 `/models`　切换 `/model 模型ID`
+- 向服务商更新清单 `/refresh-models`
+- 设置 `/settings`　限制 `/limits 0 0 4096`　深度思考 `/thinking on` 或 `/thinking off`
+- 用量 `/usage`　月预算 `/budget 金额`（0 关闭）
+- 每百万 Token 单价　`/price 输入单价 输出单价`　`/price auto`
+
+### 对话与记忆
+
+归档默认关闭，加 `--save-history` 开启。仅 `/remember` 写入长期记忆，在线提问会携带当前连接的偏好及最多三条相关分类记忆。
+
+- 查看 `/history`　新建 `/new`　清空并删除本次归档 `/clear`
+- 归档　`/sessions`　`/resume 编号`　`/delete 编号`
+- 偏好　`/remember 优先列出异常项`　`/memory`　`/forget 编号`
+- 分类记忆　`/remember 设备 训练机 = RTX 4060`　`/recall 训练机`　`/forget F1`
+- 帮助 `/help`　退出 `/exit`"""
 
 EXAMPLES = """### 复制一条问题试试
 
@@ -209,7 +207,7 @@ class Session:
             first, second = ("", "") if value == "auto" else args
             changes = {"price_in": first, "price_out": second}
         else:
-            raise ChatError("设置格式有误。用 /settings 查看示例，或按 F8。")
+            raise ChatError("设置格式有误。点击“设置”或输入 /settings 查看示例。")
         return self.configure(**changes) + "\n\n" + self.meter.summary()
 
     def _model_command(self, op, value):
@@ -225,12 +223,12 @@ class Session:
                 rows = ["- " + ("★ " if m in item.get("favorites", []) else "") +
                         f"{m}　{model_status(item, m)}" for m in item["models"]]
                 lines.append(f"**{item['provider']} · {item['name']}**\n\n" + "\n".join(rows))
-            return "\n\n".join(lines) + "\n\n按 F6 选择模型。可用性取决于账号权限及模型的工具调用能力。"
+            return "\n\n".join(lines) + "\n\n点击输入框下方的模型名切换。实际可用性取决于账号权限和模型的工具调用能力。"
         if op == "/refresh-models":
             if not self.store:
                 raise ChatError("当前没有可刷新的 API 目录。")
             count = self.store.refresh(client)
-            return f"已从 {client.label} 获取 {count} 个模型。按 F6 查看和切换。"
+            return f"已从 {client.label} 获取 {count} 个模型。点击当前模型名查看，或输入 /models。"
         note = ""
         if value:
             client.select_model(value)
@@ -243,7 +241,7 @@ class Session:
         connection = getattr(client, "connection_name", "") or client.label
         return (note + f"- 服务商　{client.label}\n- 连接　{connection} · {saved}\n- 服务地址　{client.endpoint}\n"
                 f"- 请求模型　{client.model}\n- 最近一次接口返回　{reported}\n\n"
-                "按 F6 查看所有 API 的模型。用 /models 查看文字列表。")
+                "点击输入框下方的模型名或输入 /models 查看全部型号。")
 
     def _local(self, text):
         op, _, value = text.partition(" ")
@@ -433,6 +431,7 @@ class Session:
         answer = result["answer"]
         if not self.safe(answer):
             raise ChatError("回答包含异常内容，未保存。")
+        result["online"] = online
         if local_check:
             self.last = result
             return answer

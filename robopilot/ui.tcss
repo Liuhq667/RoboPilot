@@ -1,56 +1,17 @@
-$rp-ink: #e0e9f3;
-$rp-muted: #96aabe;
+$rp-ink: #e3ebf6;
+$rp-muted: #97a9c1;
 $rp-mint: #64e0cd;
 $rp-blue: #97baff;
 $rp-gold: #f5c674;
-$rp-base: #101720;
-$rp-panel: #172331;
-$rp-edge: #293c4e;
+$rp-base: #10151e;
+$rp-panel: #192433;
+$rp-edge: #2a3c50;
 
 Screen {
     background: $rp-base;
     color: $rp-ink;
     layout: vertical;
 }
-
-#header {
-    background: $rp-panel;
-    height: 3;
-    padding: 1 2;
-}
-#brand { text-style: bold; color: $rp-mint; width: auto; }
-#mode { text-align: right; width: 1fr; color: $rp-blue; }
-#mode.live { color: $rp-gold; }
-#model-row { height: 3; padding: 1 2; }
-#models-button, #settings-button, #add-api, #manage-button, #trace-button {
-    height: 1; padding: 0 1; color: $rp-mint; background: #1d4148;
-}
-#add-api, #manage-button, #settings-button, #trace-button {
-    margin-left: 1; color: $rp-blue; background: $rp-edge;
-}
-#models-button:hover, #models-button:focus, #settings-button:hover, #settings-button:focus,
-#add-api:hover, #add-api:focus, #manage-button:hover, #manage-button:focus, #trace-button:hover {
-    background: #38506a; color: white;
-}
-#meter { height: 1; padding: 0 2; color: $rp-muted; background: #13202d; }
-Screen.small #meter { padding: 0 1; }
-
-VerticalScroll {
-    scrollbar-size: 1 1;
-    scrollbar-color: #405b74;
-    scrollbar-background: $rp-base;
-}
-#log { padding: 0 2; width: 1fr; }
-#home { height: 1fr; align: center middle; }
-#home Static { text-align: center; }
-#bot { color: $rp-mint; height: 4; }
-#welcome { text-style: bold; margin-top: 1; }
-#hint { color: $rp-muted; margin: 1 0; }
-#start, #tasks, #analysis { height: 3; align: center middle; }
-#tasks { margin-bottom: 1; }
-#analysis { margin-top: 1; }
-#analysis Button { color: $rp-blue; background: #1e3046; }
-#analysis Button:hover, #analysis Button:focus { background: #304968; color: white; }
 Button {
     background: $rp-edge;
     color: $rp-ink;
@@ -62,12 +23,62 @@ Button {
     padding: 0 2;
 }
 Button:hover, Button:focus { background: #38506a; color: $rp-mint; }
-#robot, #yolo, #check, #logs, #balance, #curves { margin-right: 2; }
-#home Button { width: 20; padding: 0 1; }
-#tasks Button { color: $rp-mint; background: #1d4148; }
-#tasks Button:hover, #tasks Button:focus { background: #285764; }
-#shortcuts { height: 1; margin-top: 1; color: $rp-muted; }
-
+#header {
+    background: #151e2a;
+    height: 3;
+    padding: 1 2;
+}
+#brand { text-style: bold; color: $rp-mint; width: auto; height: 1; }
+#mode { text-align: right; width: 1fr; height: 1; color: $rp-muted; padding-right: 1; }
+#mode.live { color: $rp-gold; }
+#header Button, #model-row Button, #trace-button {
+    height: 1; padding: 0 1; margin-left: 1;
+    color: $rp-ink; background: $rp-edge;
+}
+#desk { align: center middle; padding: 0 2 1 2; }
+#home { height: auto; margin-bottom: 1; }
+#home Static { text-align: center; }
+#bot { color: $rp-mint; height: 4; margin-bottom: 1; }
+#welcome { text-style: bold; color: $rp-ink; height: 1; }
+#hint { color: $rp-muted; margin-top: 1; height: auto; }
+#dock { height: auto; }
+#status-row { display: none; height: auto; min-height: 1; margin: 0 0 1 0; }
+#status { height: auto; max-height: 2; width: 1fr; color: $rp-muted; }
+#status.alert { color: $rp-gold; }
+#status.busy { color: $rp-mint; }
+#trace-button { color: $rp-blue; }
+#composer {
+    height: auto; border: round #42556c;
+    background: $rp-panel; padding: 0 1;
+}
+Screen.welcome #composer { padding: 1 1; }
+#composer:focus-within { border: round $rp-mint; }
+#prompt, #prompt:focus {
+    width: 100%; height: 1; border: none;
+    background: $rp-panel; padding: 0 1; color: $rp-ink;
+}
+#prompt > .input--placeholder { color: $rp-muted; }
+#model-row { height: 1; margin-top: 1; }
+#model-row #models-button { color: $rp-mint; background: #1c4048; margin-left: 0; }
+#model-row #add-api { color: $rp-blue; background: $rp-panel; }
+#space { height: 1; width: 1fr; }
+#header Button:hover, #header Button:focus,
+#model-row #models-button:hover, #model-row #models-button:focus,
+#model-row #add-api:hover, #model-row #add-api:focus, #trace-button:hover, #trace-button:focus {
+    background: #38506a; color: white;
+}
+#model-row #send, #model-row #stop { padding: 0 2; color: $rp-base; background: $rp-mint; }
+#model-row #send:hover, #model-row #send:focus { background: #a7f4e7; }
+#model-row #stop { background: $rp-gold; }
+#model-row #stop:hover, #model-row #stop:focus { background: #ffdea2; }
+#meter { height: 1; color: $rp-muted; text-align: center; }
+VerticalScroll {
+    scrollbar-size: 1 1;
+    scrollbar-color: #405b74;
+    scrollbar-background: $rp-base;
+}
+#conversation { height: 1fr; max-width: 120; margin-bottom: 1; }
+#log { width: 1fr; }
 .question {
     margin-top: 1;
     background: $rp-panel;
@@ -82,13 +93,11 @@ Button:hover, Button:focus { background: #38506a; color: $rp-mint; }
     content-align: left middle;
     text-style: bold;
 }
-.error { color: $rp-gold; margin: 0 1; padding-left: 1; }
-
+.error { color: $rp-gold; margin: 1 1; }
 #rail {
     width: 37;
     border-left: solid $rp-edge;
     padding: 1 1 0 2;
-    display: none;
 }
 #trace-title { color: $rp-blue; text-style: bold; height: 1; }
 #trace { margin-top: 1; }
@@ -98,46 +107,24 @@ Button:hover, Button:focus { background: #38506a; color: $rp-mint; }
 .step.issue { color: $rp-gold; }
 .step:last-child { color: $rp-mint; }
 
-#status {
-    height: 1;
-    padding: 0 2;
-    color: $rp-muted;
-}
-#status.alert { color: $rp-gold; }
-#status.busy { color: $rp-mint; }
-#compose { height: 3; margin: 0 2; }
-#prompt {
-    width: 1fr;
-    height: 3;
-    border: round $rp-edge;
-    background: $rp-panel;
+Screen.narrow #rail { width: 1fr; border: none; padding: 0 1; }
+Screen.short #header, Screen.small #header { height: 1; padding: 0 1; }
+Screen.short #composer { padding: 0 1; }
+Screen.short #status-row, Screen.short #conversation { margin-bottom: 0; }
+Screen.small #desk { padding: 0 1; }
+Screen.small #header Button, Screen.small #model-row #send, Screen.small #model-row #stop {
     padding: 0 1;
-    color: $rp-ink;
 }
-#prompt:focus { border: round $rp-mint; }
-#prompt>.input--placeholder { color: $rp-muted; }
-#send { margin-left: 1; color: $rp-base; background: $rp-mint; }
-#send:hover, #send:focus { background: #a7f4e7; }
-#keys { height: 1; width: 1fr; padding: 0 1; color: $rp-muted; }
-Screen.short #model-row { height: 1; padding: 0 2; }
-Screen.small #model-row { height: 1; padding: 0 1; }
-
-Screen.narrow #rail { width: 1fr; border: none; }
-Screen.small #shortcuts, Screen.small #bot, Screen.short #bot, Screen.tiny #send { display: none; }
-Screen.small #header { height: 1; padding: 0 1; }
-Screen.small #log, Screen.small #keys, Screen.small #status { padding: 0 1; }
-Screen.small #compose { margin: 0 1; }
-Screen.small #welcome { margin-top: 0; }
-Screen.small #home Button { width: 13; }
-Screen.short #tasks, Screen.short #start, Screen.short #analysis { height: 2; margin: 0; }
-Screen.short #home Button { height: 1; }
-Screen.tiny #tasks { margin-bottom: 0; }
-Screen.tiny #home Button { width: 9; height: 1; padding: 0; }
-Screen.tiny #tasks, Screen.tiny #start, Screen.tiny #analysis { height: 1; margin: 0; }
-Screen.tiny #hint { display: none; }
-Screen.tiny #robot, Screen.tiny #yolo, Screen.tiny #check, Screen.tiny #logs,
-Screen.tiny #balance, Screen.tiny #curves { margin-right: 1; }
-Screen.tiny Button { padding: 0; }
+Screen.small #bot { display: none; }
+Screen.tiny #hint, Screen.tiny #bot { display: none; }
+Screen.tiny #dock #composer { padding: 0; }
+Screen.tiny #model-row { margin-top: 0; }
+Screen.tiny #mode { padding-right: 0; }
+Screen.tiny #header Button, Screen.tiny #model-row Button { padding: 0; }
+Screen.tiny #home { margin-bottom: 0; }
+Screen.tiny #status { max-height: 1; }
+Screen.tiny #trace-button { padding: 0; }
+Screen.tiny .answer { margin-left: 0; }
 
 SettingsPanel {
     align: center middle;

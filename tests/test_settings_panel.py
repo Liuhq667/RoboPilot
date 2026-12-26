@@ -45,12 +45,12 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                     "choices": [{"message": {"role": "assistant", "content": "你好"}}]}
         with patch("robopilot.providers.post_chat", return_value=response) as post:
             async with app.run_test(size=(80, 24)) as pilot:
-                await pilot.press("f8")
+                await pilot.click("#settings-button")
                 await pilot.click("#thinking")
                 for option, value in (("output", "2048"), ("budget", "10"),
                                       ("price_in", "1"), ("price_out", "2")):
                     app.screen.query_one("#" + option, Input).value = value
-                await pilot.press("ctrl+s")
+                await pilot.click("#settings-save")
                 await pilot.pause()
                 post.assert_not_called()
                 self.assertIn("深度思考开", app.query_one("#meter", Static).content)
@@ -62,17 +62,17 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(post.call_args.args[0]["thinking"]["type"], "enabled")
                 self.assertEqual(post.call_args.args[0]["max_tokens"], 2048)
                 self.assertIn("250 Token", app.query_one("#meter", Static).content)
-                await pilot.press("f8")
+                await pilot.click("#settings-button")
                 self.assertEqual(app.screen.query_one("#budget", Input).value, "10")
                 self.assertIn("250 Token", app.screen.query_one("#monthly-usage", Static).content)
 
-    async def test_save_with_keyboard_no_submission(self):
+    async def test_save_with_click_no_submission(self):
         app = app_preview()
         async with app.run_test(size=(80, 24)) as pilot:
             self.assertIn("缓存", app.query_one("#status", Static).content)
             self.assertIn("250 Token", app.query_one("#meter", Static).content)
             app.prompt.value = "保留这段草稿"
-            await pilot.press("f8")
+            await pilot.click("#settings-button")
             self.assertIsInstance(app.screen, SettingsPanel)
             self.assertIn("本月", app.screen.query_one("#monthly-usage", Static).content)
             await pilot.press("9", "enter", "3", "2", "tab", "8", "0", "0", "0")
@@ -82,6 +82,8 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             app.screen.query_one("#price_in", Input).value = "0.00000001"
             app.screen.query_one("#price_out", Input).value = "8"
             await pilot.press("ctrl+s")
+            app.session.configure.assert_not_called()
+            await pilot.click("#settings-save")
             await pilot.pause()
             app.session.configure.assert_called_once_with(rounds=9, calls=32, output=8000,
                                                          thinking=True, budget="0.05",
@@ -90,18 +92,20 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.prompt.value, "保留这段草稿")
             self.assertTrue(app.prompt.has_focus)
 
-    async def test_cancel_and_modal_hotkeys(self):
+    async def test_cancel_and_settings_actions_visible_without_shortcuts(self):
         app = app_preview()
         async with app.run_test(size=(125, 35)) as pilot:
             self.assertTrue(await pilot.click("#settings-button"))
             await pilot.press("f2", "f7", "f6", "f8")
             self.assertEqual(len(app.screen_stack), 2)
-            for w, h in ((80, 24), (48, 17), (32, 13)):
+            for w, h in ((125, 35), (80, 24), (48, 17), (32, 13)):
                 await pilot.resize_terminal(w, h)
                 await pilot.pause()
+                view = "\n".join(row.text for row in app.screen._compositor.render_strips())
+                self.assertNotRegex(view, r"Ctrl\+|Esc|F[1-9]")
                 btn = app.screen.query_one("#settings-save").region
                 self.assertTrue(0 <= btn.x < btn.right <= w and 0 <= btn.y < btn.bottom <= h)
-            await pilot.press("escape")
+            await pilot.click("#settings-back")
             self.assertEqual(app.prompt.value, "")
             app.session.configure.assert_not_called()
             app.session.ask.assert_not_called()
@@ -109,14 +113,14 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
     async def test_secret_paste_invalid_values_and_auto_price(self):
         app = app_preview()
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.press("f8")
+            await pilot.click("#settings-button")
             secret = "sk-" + "x" * 26
             app.screen.query_one("#rounds", Input).post_message(Paste(secret))
             await pilot.pause()
             self.assertEqual(app.screen.query_one("#rounds", Input).value, "0")
             self.assertNotIn(secret, app.screen.query_one("#settings-error", Static).content)
             app.screen.query_one("#price_in", Input).value = "3"
-            await pilot.press("ctrl+s")
+            await pilot.click("#settings-save")
             self.assertIn("完整", app.screen.query_one("#settings-error", Static).content)
             app.session.configure.assert_not_called()
             await pilot.click("#price-auto")
@@ -131,7 +135,9 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         app = app_preview(False)
         async with app.run_test(size=(80, 24)) as pilot:
             self.assertFalse(app.query_one("#meter").display)
-            await pilot.press("f8")
+            await pilot.click("#settings-button")
+            view = "\n".join(row.text for row in app.screen._compositor.render_strips())
+            self.assertNotRegex(view, r"Ctrl\+|Esc|F[1-9]")
             self.assertEqual({w.id for w in app.screen.query(Input)}, {"rounds", "calls", "output"})
             self.assertFalse(app.screen.query(Switch))
             await pilot.click("#settings-save")

@@ -92,7 +92,7 @@ def _load_catalog(client):
     client.listed = models
     client.catalog_checked = int(time.time())
     client.verified = True
-    client.catalog_notice = "当前为部分模型清单，可在 F6 重试。" if partial else ""
+    client.catalog_notice = "仅获取部分型号。输入 /refresh-models 重试。" if partial else ""
     client.models = list(dict.fromkeys([*models, client.model, *getattr(client, "favorites", ())]))
     return len(models)
 
@@ -263,7 +263,7 @@ class ProfileStore:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM connections WHERE id=?", (identifier,)).fetchone()
             if not row or model not in candidate_models(_models(dict(row))):
-                raise ChatError("模型目录已改变，请重新打开 F6。")
+                raise ChatError("模型清单已变更，请重新打开模型列表。")
             favorites = _decode(row["favorites"])
             if model in favorites:
                 favorites.remove(model)
@@ -384,9 +384,9 @@ class ProfileStore:
                 if error.status == 401:
                     client.catalog_notice = "模型清单认证失败，缓存已保留。请核对 API 凭据。"
                 elif client.verified:
-                    client.catalog_notice = "模型清单自动刷新失败，已沿用缓存。可在 F6 重试。"
+                    client.catalog_notice = "模型清单刷新失败，已沿用缓存。输入 /refresh-models 重试。"
                 else:
-                    client.catalog_notice = "未能读取模型清单，当前使用未验证候选。可在 F6 重试。"
+                    client.catalog_notice = "清单读取失败，候选型号未验证。输入 /refresh-models 重试。"
             else:
                 if needs_model:
                     client.select_model(client.listed[0])
@@ -396,7 +396,7 @@ class ProfileStore:
                     client.select_model(next((m for m in supported if m in client.listed), client.listed[0]))
                     client.models = client.listed.copy()
         if client.verified and client.model not in client.listed and not client.catalog_notice:
-            client.catalog_notice = "所选型号未在接口清单中列出。可在 F6 选择其他型号。"
+            client.catalog_notice = "所选型号未在接口清单中列出。点击当前模型名切换。"
         if not save:
             return client
         name = name or client.connection_name[:64]

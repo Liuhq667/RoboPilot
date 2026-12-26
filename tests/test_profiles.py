@@ -187,6 +187,17 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(ChatError):
             self.store.connect(dict(CUSTOM, model=None))
 
+    def test_catalog_failure_can_be_retried_from_chat(self):
+        self.discover.side_effect = [ChatError("超时"), ["deepseek-flash", "org/robot"]]
+        client = self.store.connect({"provider": "deepseek", "save": True})
+        session = Session(client, store=self.store, db=":memory:")
+        self.addCleanup(session.close)
+        self.assertIn("/refresh-models", client.catalog_notice)
+        result = session.ask("/refresh-models")
+        self.assertIn("org/robot", session.ask("/models"))
+        self.assertNotIn("F6", result + session.ask("/model") + session.ask("/models"))
+        self.assertEqual(session.turns, [])
+
     def test_temporary_connection_creates_no_files(self):
         c = self.store.connect(dict(CUSTOM, save=False))
         self.store.remember(c, success=True)

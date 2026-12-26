@@ -43,7 +43,7 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
         app = Host(current=("a", "model-b"))
         async with app.run_test(size=(100, 33)) as pilot:
             picker = app.picker
-            labels = [o.prompt for o in picker.listing.options]
+            labels = [str(o.prompt) for o in picker.listing.options]
             self.assertIn("已获取清单", labels[0])
             self.assertIn("内置或手填", labels[3])
             self.assertIn("✓", labels[2])
@@ -72,13 +72,16 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(44, 15)) as pilot:
             picker = app.picker
             await pilot.press("ctrl+s")
+            callback.assert_not_called()
+            await pilot.click("#picker-list", offset=(0, 2))
             callback.assert_called_once_with("a", "model-b")
             self.assertEqual(picker.choices[1], ("a", "model-b"))
             self.assertEqual(picker.listing.highlighted, 1)
-            self.assertIn("★", picker.listing.options[1].prompt)
+            self.assertIn("★", str(picker.listing.options[1].prompt))
+            self.assertNotIn("Ctrl+", picker.query_one("#picker-tip").content)
             await pilot.click("#starred")
             self.assertEqual(list(picker.choices.values()), [("a", "model-b")])
-            await pilot.click("#favorite")
+            await pilot.click("#picker-list", offset=(0, 1))
             self.assertEqual(callback.call_count, 2)
             self.assertEqual(picker.choices, {})
             await pilot.click("#starred")
@@ -92,7 +95,7 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
         app = Host(items)
         async with app.run_test() as pilot:
             picker = app.picker
-            labels = [o.prompt for o in picker.listing.options]
+            labels = [str(o.prompt) for o in picker.listing.options]
             self.assertIn("接口列出", labels[1])
             self.assertIn("曾成功调用", labels[2])
             self.assertIn("公司", labels[3])
@@ -111,7 +114,7 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
         app = Host(*model_choices(store, None))
         async with app.run_test(size=(80, 24)) as pilot:
             picker = app.picker
-            labels = [o.prompt for o in picker.listing.options]
+            labels = [str(o.prompt) for o in picker.listing.options]
             self.assertIn("旗舰", labels[0])
             self.assertIn("gpt-6.3-astra", labels[1])
             self.assertIn("未验证", labels[1])
@@ -125,7 +128,7 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(picker.choices.values()), [("a", "gpt-6.2-sol")])
             picker.search.value = "OpenAI 6.3Astra"
             await pilot.pause()
-            self.assertIn("未验证", picker.listing.options[1].prompt)
+            self.assertIn("未验证", str(picker.listing.options[1].prompt))
             await pilot.press("enter")
             self.assertEqual(app.results, [("a", "gpt-6.3-astra")])
 
@@ -134,24 +137,42 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test() as pilot:
             for width in (32, 34, 39, 42, 44, 48, 52, 55, 58, 60, 64, 78, 80):
                 await pilot.resize_terminal(width, 24)
-                row = app.picker.query_one("#picker-buttons").region
-                rendered = app.screen._compositor.render_strips()[row.y].text
+                strips = app.screen._compositor.render_strips()
+                self.assertTrue(app.picker.query_one("#dismiss").display)
                 for button in app.picker.query("Button"):
                     if button.display:
-                        self.assertLessEqual(button.region.right, row.right, (width, button.id))
+                        rendered = strips[button.region.y].text
+                        self.assertLessEqual(button.region.right, button.parent.region.right, (width, button.id))
                         self.assertIn(str(button.label), rendered, (width, button.id))
+
+    async def test_star_on_another_model_does_not_switch_and_small_picker_can_close(self):
+        items = [dict(item, favorites=[]) for item in ITEMS]
+        app = Host(items, current=("a", "shared"))
+        async with app.run_test(size=(80, 24)) as pilot:
+            screen = "\n".join(row.text for row in app.screen._compositor.render_strips())
+            self.assertNotRegex(screen, r"回车|Ctrl\+|↑|↓")
+            self.assertIn("☆", screen)
+            await pilot.click("#picker-list", offset=(1, 5))
+            self.assertEqual(items[0]["favorites"], [])
+            self.assertEqual(items[1]["favorites"], ["model-c"])
+            self.assertFalse(app.results)
+            await pilot.resize_terminal(32, 12)
+            await pilot.pause()
+            await pilot.click("#dismiss")
+            self.assertEqual(app.results, [None])
 
     async def test_no_false_success_on_missing_profile_or_temporary_favorites_write(self):
         callback = Mock(side_effect=ChatError("连接已删除"))
         items = [dict(ITEMS[0], favorites=[]), dict(ITEMS[1], temporary=True, favorites=[])]
         app = Host(items, favorite=callback)
         async with app.run_test(size=(32, 14)) as pilot:
-            await pilot.press("ctrl+s")
+            await pilot.click("#picker-list", offset=(0, 1))
             self.assertEqual(items[0]["favorites"], [])
             self.assertIn("连接已删除", app.picker.query_one("#picker-tip").content)
             self.assertLessEqual(app.picker.query_one("#refresh").region.right, 32)
             app.picker.search.value = "custom"
-            await pilot.press("ctrl+s")
+            await pilot.pause()
+            await pilot.click("#picker-list", offset=(0, 1))
             callback.assert_called_once_with("a", "shared")
             self.assertEqual(items[1]["favorites"], ["shared"])
             self.assertIn("仅本次", app.picker.query_one("#picker-tip").content)
@@ -216,7 +237,7 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(picker.listing.highlighted, 4)
             self.assertEqual(picker.listing.scroll_y, 0)
             for index, status in enumerate(("接口列出", "未验证", "曾成功调用"), 1):
-                self.assertIn(status, picker.listing.options[index].prompt)
+                self.assertIn(status, str(picker.listing.options[index].prompt))
             for width, height in ((80, 24), (44, 15), (32, 14)):
                 await pilot.resize_terminal(width, height)
                 await pilot.pause()
@@ -236,10 +257,10 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(80, 24)) as pilot:
             picker = app.picker
             self.assertEqual(picker.choices[1], ("home", model))
-            self.assertIn("home", picker.listing.options[1].prompt)
+            self.assertIn("home", str(picker.listing.options[1].prompt))
             self.assertEqual(len(picker.choices), 4)
             self.assertNotIn("gpt-6.3-astra", {m for _, m in picker.choices.values()})
-            await pilot.click("#favorite")
+            await pilot.click("#picker-list", offset=(0, 1))
             save.assert_called_once_with("home", model)
             await pilot.click("#starred")
             self.assertEqual(list(picker.choices.values()), [("home", model)])

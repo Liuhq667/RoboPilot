@@ -115,6 +115,16 @@ class SessionTests(unittest.TestCase):
         self.client.send.assert_not_called()
         self.http.assert_not_called()
 
+    def test_help_offers_a_local_example_without_shortcuts(self):
+        s = self.session(self.client)
+        help_text = s.ask("/help")
+        self.assertNotRegex(help_text, r"(?<!/forget )\bF[1-9]\b|Esc|Ctrl\+")
+        self.assertIn("/check 机器人诊断", help_text)
+        self.assertIn("8/10", s.ask("/check 机器人诊断"))
+        self.assertIn("diagnose_robot", s.ask("/trace"))
+        self.assertEqual(s.turns, [])
+        self.client.send.assert_not_called()
+
     def test_offline_evaluation_and_actual_yolo_flow(self):
         lines = []
         self.assertTrue(evaluate(lines.append), lines)

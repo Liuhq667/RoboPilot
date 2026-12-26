@@ -33,7 +33,6 @@ class Number(Input):
 class SettingsPanel(ModalScreen[str | None]):
     BINDINGS = [
         Binding("escape", "close", "取消", priority=True),
-        Binding("ctrl+s", "apply", "保存", priority=True),
     ]
 
     def __init__(self, view, save, *, online, model):
@@ -53,11 +52,12 @@ class SettingsPanel(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="settings-panel"):
             with Horizontal(id="settings-head"):
-                yield Static("自定义设置", id="settings-title")
+                yield Static("对话设置", id="settings-title")
                 yield Static(self.model if self.online else "离线", id="settings-model", markup=False)
             with VerticalScroll(id="settings-body"):
-                yield Static("在线请求  ·  次数填 0 不限，单次输出上限 1 至 131072", classes="setting-section")
+                yield Static("请求限制  ·  次数填 0 表示不限", classes="setting-section")
                 yield from self.fields(LIMITS)
+                yield Static("每次输出上限可设为 1 至 131072 Token。", classes="setting-tip")
                 if self.online:
                     with Horizontal(id="thinking-row"):
                         yield Static("深度思考", id="thinking-title")
@@ -65,22 +65,20 @@ class SettingsPanel(ModalScreen[str | None]):
                         yield Static("", id="thinking-state")
                     yield Static(self.view["thinking_note"], id="thinking-note", classes="setting-tip", markup=False)
                     unit = self.view["currency"]
-                    yield Static(f"当前 API 的本机月预算  ·  {unit}  ·  0 不限额", classes="setting-section")
+                    yield Static(f"本月用量与预算  ·  {unit}  ·  0 不限额", classes="setting-section")
                     yield Static(self.view["usage"], id="monthly-usage", markup=False)
                     yield from self.fields(MONEY)
                     yield Static(f"每百万 Token 单价（{unit}）。同时留空可恢复参考价。", classes="setting-tip")
                     yield Static(self.view["price_note"], id="price-note", markup=False, classes="setting-tip")
-                    yield Static("预算仅按本机记录估算，实际费用以服务商账单为准。", classes="setting-tip")
+                    yield Static("仅统计当前 API 的本机用量，实际费用以服务商账单为准。", classes="setting-tip")
                 else:
-                    yield Static("设置用于在线提问。离线演示不受次数限制，不产生 API 费用。",
-                                 classes="setting-tip")
-                    yield Static("按 F6 连接模型后，可设置深度思考、月预算和单价。", classes="setting-tip")
+                    yield Static("离线诊断不计费。连接模型后可设置深度思考、预算和单价。", classes="setting-tip")
             yield Static("", id="settings-error", markup=False)
             with Horizontal(id="settings-actions"):
                 if self.online:
                     yield Button("恢复自动单价", id="price-auto")
-                yield Button("Esc 取消", id="settings-back")
-                yield Button("Ctrl+S 保存", id="settings-save")
+                yield Button("取消", id="settings-back")
+                yield Button("保存", id="settings-save")
 
     def on_mount(self):
         self.rounds = self.query_one("#rounds", Number)
@@ -104,8 +102,6 @@ class SettingsPanel(ModalScreen[str | None]):
         for button in self.query(Button):
             button.styles.height = 1 if compact else 3
             button.styles.padding = (0, 0 if narrow else 1)
-        self.query_one("#settings-save", Button).label = "保存" if narrow else "Ctrl+S 保存"
-        self.query_one("#settings-back", Button).label = "取消" if narrow else "Esc 取消"
         if self.online:
             self.query_one("#price-auto", Button).label = "自动单价" if narrow else "恢复自动单价"
 

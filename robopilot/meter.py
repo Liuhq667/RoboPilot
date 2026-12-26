@@ -236,14 +236,14 @@ class Meter:
             cap = Decimal(self.settings["budget"])
             price = self._rate(prompt, reserve=True)
             if cap and not price:
-                raise ChatError("已启用月预算，当前模型价格未知。请在 F8 设置单价，未发送本次请求。")
+                raise ChatError("已启用月预算，当前模型价格未知。请在“设置”中填写单价，未发送本次请求。")
             held = price.reserve(prompt, output) if price else ZERO
             if cap:
                 totals = self.monthly(period)
                 left = max(ZERO, cap - totals.cost - totals.held)
                 if held > left or left == 0:
                     raise ChatError(f"预算不足，已在发送前停止。剩余约 {self.sign}{_amount(left)}，"
-                                    f"本次需预留约 {self.sign}{_amount(held)}。用 /usage 核对或在 F8 调整。")
+                                    f"本次需预留约 {self.sign}{_amount(held)}。用 /usage 核对或在“设置”中调整。")
             cursor = self.db.execute("INSERT INTO api_usage(scope,month,model,held) VALUES(?,?,?,?)",
                                      (self.scope, period, self.client.model, str(held)))
             check_cancel()
