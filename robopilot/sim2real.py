@@ -4,7 +4,6 @@ from pathlib import Path
 import re
 
 
-DEMO = Path(__file__).resolve().parents[1] / "examples" / "sim2real.json"
 UNITS = {"1", "rad", "deg", "rad/s", "deg/s", "m", "mm", "m/s", "m/s^2", "N", "N*m", "A", "V", "rpm"}
 VECTORS = {"observation": "观测", "action": "动作"}
 PARAMETERS = {
@@ -142,9 +141,11 @@ def _compare(sim, real, limits, comparable, source):
 
 
 def inspect_sim2real(path=None):
-    source = "Sim2Real 合成样例" if path is None else "本地 Sim2Real 摘要"
+    if path is None:
+        return {"来源": "未配置", "错误": "未指定 --sim2real，检测不到对照数据。"}
+    source = "本地 Sim2Real 摘要"
     try:
-        file = DEMO if path is None else Path(path)
+        file = Path(path)
         if (file.suffix.lower() != ".json" or str(file).startswith(("\\\\", "//"))
                 or file.is_symlink() or not file.is_file()):
             raise ValueError
@@ -164,8 +165,8 @@ def inspect_sim2real(path=None):
             raise ValueError
         for key, value in limits.items():
             _number(value, high=100 if key.endswith("_pp") else 1e9)
-        if data["synthetic"] or file.resolve() == DEMO:
+        if data["synthetic"]:
             source = "Sim2Real 合成样例"
         return _compare(sim, real, limits, data.get("same_protocol", False), source)
     except (OSError, KeyError, ValueError, RecursionError, TypeError, OverflowError):
-        return {"来源": source, "错误": "无法解析 Sim2Real 摘要，请对照 examples/sim2real.json 检查字段、单位、数值与 64 KiB 上限。"}
+        return {"来源": source, "错误": "无法解析 Sim2Real 摘要，请检查字段、单位、数值与 64 KiB 上限。"}

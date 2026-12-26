@@ -4,7 +4,7 @@ import io
 from pathlib import Path
 import re
 import tokenize
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,12 +24,10 @@ robopilot/__init__.py
 robopilot/__main__.py
 robopilot/catalog.py
 robopilot/chooser.py
-robopilot/evaluation.py
 robopilot/graph.py
 robopilot/knowledge.py
 robopilot/memory.py
 robopilot/mcp_bridge.py
-robopilot/mcp_demo.py
 robopilot/metrics.py
 robopilot/planning.py
 robopilot/sim2real.py
@@ -56,6 +54,10 @@ robopilot/transport.py
 robopilot/ui.py
 robopilot/ui.tcss
 tests/__init__.py
+tests/evaluation.py
+tests/support.py
+tests/test_real_environment.py
+tests/test_package_source.py
 tests/test_catalog.py
 tests/test_chat_connections.py
 tests/test_chooser.py
@@ -90,15 +92,21 @@ skills/locomotion.md
 skills/operations.md
 skills/robot.md
 skills/yolo.md
-examples/robot-demo.log
-examples/robot.json
-examples/mcp.json
-examples/ppo.csv
-examples/sim2real.json
-examples/yolo.csv
-examples/telemetry.json
-examples/training.json
-examples/training_comparison.json
+tests/fixtures/healthy.log
+tests/fixtures/invalid.json
+tests/fixtures/mcp.json
+tests/fixtures/mcp_demo.py
+tests/fixtures/partial.json
+tests/fixtures/ppo.csv
+tests/fixtures/robot-demo.log
+tests/fixtures/robot-healthy.json
+tests/fixtures/robot.json
+tests/fixtures/sim2real.json
+tests/fixtures/telemetry-healthy.json
+tests/fixtures/telemetry.json
+tests/fixtures/training.json
+tests/fixtures/training_comparison.json
+tests/fixtures/yolo.csv
 docs/DEPLOY.md
 docs/AGENT.md
 docs/KNOWLEDGE.md
@@ -116,7 +124,7 @@ docs/USAGE.md
 docs/WALKTHROUGH.md
 docs/chooser.svg
 docs/home.svg
-docs/legs.svg
+docs/diagnosis.svg
 docs/picker.svg
 docs/settings.svg
 tools/package_source.py
@@ -166,7 +174,33 @@ def prepare(name):
     return source.encode("utf-8")
 
 
-def build():
+def retire_older(folder, version):
+    current = tuple(map(int, version.split(".")))
+    for old in folder.glob("RoboPilot-*-source.zip"):
+        match = re.fullmatch(r"RoboPilot-(\d+\.\d+\.\d+)-source\.zip", old.name)
+        if not match or tuple(map(int, match[1].split("."))) >= current:
+            continue
+        sidecar = old.with_suffix(".zip.sha256")
+        try:
+            if any(p.resolve() != p or not p.is_file() for p in (old, sidecar)):
+                continue
+            if sidecar.stat().st_size > 256:
+                continue
+            with old.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if sidecar.read_bytes().splitlines() != [f"{digest}  {old.name}".encode()]:
+                continue
+            with ZipFile(old) as archive:
+                entry = archive.getinfo("RoboPilot/robopilot/__init__.py")
+                if entry.file_size > 4096 or f'__version__ = "{match[1]}"'.encode() not in archive.read(entry).splitlines():
+                    continue
+            old.unlink()
+            sidecar.unlink()
+        except (BadZipFile, KeyError, OSError, RuntimeError):
+            print(f"旧版文件未完全清理，请检查 {old.name}")
+
+
+def build(*, retire=True):
     files = {name: prepare(name) for name in FILES}
     if len(files) != len(FILES):
         raise ValueError("打包清单有重复路径。")
@@ -195,6 +229,10 @@ def build():
         else:
             with dest.open("xb") as stream:
                 stream.write(content)
+    if output.read_bytes() != data or checksum.read_bytes() != f"{digest}  {output.name}\n".encode():
+        raise OSError("发布文件回读不一致，保留已有版本。")
+    if retire:
+        retire_older(folder, version)
     print(f"{output.name}  {len(files)} 个文件  SHA-256 {digest}")
 
 

@@ -1,10 +1,13 @@
 from contextlib import closing, contextmanager
+import ctypes
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import sys
+from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
@@ -13,6 +16,9 @@ from . import providers
 from .privacy import safe_text
 
 REFRESH_SECONDS = 24 * 60 * 60
+DEFAULT_CONNECTIONS = Path(__file__).resolve().parents[1] / ".robopilot" / "connections.sqlite3"
+PROFILE_FIELDS = ("id", "name", "provider", "model", "base_url", "catalog", "verified", "catalog_checked",
+                  "last_used", "favorites", "successful")
 
 
 def discover(client):
@@ -133,16 +139,91 @@ def _target(profile):
     return f"connections/{scope}/{profile['id']}"
 
 
+def _known_local_appdata():
+    if os.name != "nt":
+        return None
+    buffer = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 0x001C, None, 0, buffer) != 0:
+        return None
+    return Path(buffer.value)
+
+
+def _local_file(path):
+    if not path.is_absolute() or path.anchor.startswith(("\\\\", "//")) or ".." in path.parts:
+        raise ChatError("连接目录必须位于本机的普通路径。")
+    for item in (*reversed(path.parents), path):
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ChatError("连接目录中存在链接，未读取连接。")
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ChatError("连接清单必须是单个本地普通文件。")
+    return True
+
+
+def _import_profiles(old, path):
+    if any(os.path.lexists(str(old) + suffix) for suffix in ("-wal", "-journal")):
+        raise ChatError("旧连接目录可能正在写入，请关闭旧版 RoboPilot 后重试。")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent, prefix=".import-") as directory:
+        staged = ProfileStore(Path(directory) / path.name)
+        with closing(sqlite3.connect(old.as_uri() + "?mode=ro&immutable=1", uri=True)) as source:
+            source.execute("PRAGMA trusted_schema=OFF")
+            if not source.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='connections'").fetchone():
+                raise ChatError("旧连接清单格式不正确，未导入。")
+            columns = {row[1] for row in source.execute("PRAGMA table_info(connections)")}
+            fields = [name for name in PROFILE_FIELDS if name in columns]
+            if not set(PROFILE_FIELDS[:5]) <= columns:
+                raise ChatError("旧连接清单缺少必要字段，未导入。")
+            names = ",".join(fields)
+            placeholders = ",".join("?" for _ in fields)
+            with staged._db() as db:
+                rows = source.execute(f"SELECT {names} FROM connections ORDER BY rowid")
+                for row in rows:
+                    entry = dict(zip(fields, row))
+                    for field in ("catalog", "favorites", "successful"):
+                        if field in entry:
+                            entry[field] = json.dumps(_decode(entry[field]))
+                    db.execute(f"INSERT INTO connections ({names}) VALUES ({placeholders})", tuple(entry.values()))
+        staged.profiles()
+        try:
+            if os.name == "nt":
+                staged.path.rename(path)
+            else:
+                os.link(staged.path, path)
+        except FileExistsError:
+            if not _local_file(path):
+                raise
+
+
 class ProfileStore:
     def __init__(self, path=None):
-        if path is None and sys.platform == "win32" and os.getenv("LOCALAPPDATA"):
-            path = Path(os.environ["LOCALAPPDATA"]) / "RoboPilot" / "connections.sqlite3"
+        self._windows_default = path is None and sys.platform == "win32"
+        if self._windows_default:
+            path = DEFAULT_CONNECTIONS
         self.path = Path(path) if path is not None else None
+
+    def _prepare(self):
+        if not self._windows_default:
+            return
+        try:
+            if _local_file(self.path):
+                return
+            local = os.getenv("LOCALAPPDATA")
+            if local and Path(local) == _known_local_appdata():
+                old = Path(local) / "RoboPilot" / self.path.name
+                if _local_file(old):
+                    _import_profiles(old, self.path)
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            raise ChatError("无法载入连接清单，原文件已保留。请检查目录权限和旧版数据库。") from None
 
     @contextmanager
     def _db(self):
         if self.path is None:
             raise ChatError("无法定位 Windows 用户目录，未保存连接。请检查 LOCALAPPDATA。")
+        self._prepare()
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.path, timeout=3)) as db, db:
@@ -162,6 +243,7 @@ class ProfileStore:
             raise ChatError("本机连接目录无法访问，请检查当前用户权限。") from None
 
     def profiles(self):
+        self._prepare()
         if not self.path or not self.path.is_file():
             return []
         with self._db() as db:

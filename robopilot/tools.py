@@ -1,10 +1,11 @@
 from dataclasses import dataclass
 import json
+import sys
 from typing import Callable
 
 from .transport import ChatError
 from .pc_tools import TOOLS as PC_TOOLS
-from . import knowledge
+from . import knowledge, ros_read
 from .operations import Sources
 from .robot import SOURCES
 from .training import inspect_training_run
@@ -27,10 +28,11 @@ class Tool:
         }}
 
 
-def sample_analytics(source, sources, training, metrics, sim2real):
-    return (training is None and metrics is None and sim2real is None
-            and source in ("demo", "healthy") and sources.logs in ("demo", "healthy")
-            and sources.telemetry in ("demo", "healthy") and not sources.can)
+def _sim2real(path):
+    data = inspect_sim2real(path)
+    if data["来源"] == "Sim2Real 合成样例":
+        return {"来源": "本地文件", "错误": "检测不到真实对照数据。文件标记 synthetic=true，已拒绝合成数据。"}
+    return data
 
 
 def registry(robot, training=None, *, sources=None, metrics=None, sim2real=None):
@@ -38,26 +40,21 @@ def registry(robot, training=None, *, sources=None, metrics=None, sim2real=None)
     sources = sources or Sources()
     for name, fn, desc in sources.functions():
         tools[name] = Tool(fn, desc, {}, parallel=name not in ("get_can_status", "get_cpu_temperature")
-                           and sources.telemetry in ("demo", "healthy", "file")
-                           and sources.logs in ("demo", "healthy", "file"))
-    label = SOURCES.get(getattr(robot, "source", None), "未知")
-    tools["read_robot_status"] = Tool(robot.read, f"查看关节、CAN 和末端状态 · {label}", {})
-    tools["diagnose_robot"] = Tool(robot.diagnose, f"按本轮关节快照诊断故障，提供只读建议 · {label}", {})
-    samples = sample_analytics(getattr(robot, "source", "demo"), sources, training, metrics, sim2real)
-
-    def read(path, flag, fn, **kwargs):
-        if path is None and not samples:
-            return {"来源": "未配置", "错误": f"未指定 --{flag}，未使用合成样例。"}
-        return fn(path, **kwargs)
-
-    tools["inspect_training_run"] = Tool(
-        lambda: read(training, "training", inspect_training_run), "检查强化学习、模仿学习与策略部署摘要", {}, True)
-    tools["inspect_metrics"] = Tool(
-        lambda kind: read(metrics, "metrics", inspect_metrics, kind=kind),
-        "分析指定训练 CSV 的 YOLO 或 PPO 曲线。未指定类型用 auto。",
-        {"kind": {"type": "string", "enum": ["auto", "ppo", "yolo"]}}, True)
-    tools["inspect_sim2real"] = Tool(
-        lambda: read(sim2real, "sim2real", inspect_sim2real), "检查 Sim2Real 观测、动作、延迟与表现差异", {}, True)
+                           and sources.telemetry == "file" and sources.logs == "file")
+    source = getattr(robot, "source", "off")
+    if (source == "file" or source == "ros2" and ros_read.available()
+            or source == "socketcan" and sys.platform == "linux"):
+        tools["read_robot_status"] = Tool(robot.read, f"查看关节和末端状态 · {SOURCES[source]}", {})
+        tools["diagnose_robot"] = Tool(robot.diagnose, f"按本轮关节快照诊断故障 · {SOURCES[source]}", {})
+    if training:
+        tools["inspect_training_run"] = Tool(
+            lambda: inspect_training_run(training), "检查强化学习、模仿学习与策略部署摘要", {}, True)
+    if metrics:
+        tools["inspect_metrics"] = Tool(
+            lambda kind: inspect_metrics(metrics, kind=kind), "分析指定训练 CSV 的 YOLO 或 PPO 曲线。",
+            {"kind": {"type": "string", "enum": ["auto", "ppo", "yolo"]}}, True)
+    if sim2real:
+        tools["inspect_sim2real"] = Tool(lambda: _sim2real(sim2real), "检查 Sim2Real 观测、动作、延迟与表现差异", {}, True)
     tools["search_knowledge"] = Tool(
         knowledge.search, "在本地知识库按简短主题检索参考资料，返回章节和来源",
         {"query": {"type": "string", "minLength": 1, "maxLength": 512}},

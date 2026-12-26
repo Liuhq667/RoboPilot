@@ -1,22 +1,16 @@
 # RoboPilot · 机器人状态与诊断
 
-在项目目录打开 PowerShell，先对比两个可重复的例子。这里都使用合成数据，无需 API Key，也不会访问机器人。
+默认未配置关节数据源。询问机器人状态时，若没有可读的关节数据，RoboPilot 会说明未采集到反馈。电脑上存在串口或 USB 设备不代表电机已连接。先用以下命令确认当前可用的数据源。
 
 ```powershell
-.\.venv\Scripts\python.exe -m robopilot --robot demo --ask '机器人诊断'
-.\.venv\Scripts\python.exe -m robopilot --robot healthy --ask '机器人诊断'
+.\.venv\Scripts\python.exe -m robopilot --stateless --ask '/sources'
 ```
 
-| 场景 | 应答数 / 已采集数 | 本地规则的判断 |
-| --- | --- | --- |
-| `demo` | 8/10 | CANable 设备节点缺失，左臂 3、4 未应答，末端配置 `none` 与预期 `revo2` 不一致 |
-| `healthy` | 10/10 | 设备节点存在，末端匹配，已检项目未见异常 |
-
-故障例子把视频中的几种现象组合到同一份教学数据里，用于逐条验证规则。三条线索互相独立。设备节点缺失可能影响程序定位接口，单次未应答也可能有多种原因。这里没有证据证明其中一条导致了另外两条。
+有已采集的关节记录时可选择 `--robot file`，直接订阅已授权的机械臂诊断消息可选择 `--robot ros2`。轮式电机和 IMU 的数据源单独配置，详见[遥测接入](TELEMETRY.md)。
 
 ## 先读懂一个工具
 
-[robot.py](../robopilot/robot.py) 中的 `Robot` 代表一个问题选定的观测来源。可以跳过大模型，直接看原始判断。
+[robot.py](../robopilot/robot.py) 中的 `Robot` 代表一个问题选定的观测来源。下面的命令使用无数据源的默认配置，只检查缺少证据时的返回值，不连接硬件。
 
 ```powershell
 .\.venv\Scripts\python.exe -c "from robopilot.robot import Robot; r = Robot(); print(r.read()); print(r.diagnose())"
@@ -29,10 +23,10 @@
 ## 用自己的离线快照复现问题
 
 ```powershell
-.\.venv\Scripts\python.exe -m robopilot --robot file --snapshot examples/robot.json --ask '机器人诊断'
+.\.venv\Scripts\python.exe -m robopilot --robot file --snapshot .\robot.json --ask '机器人诊断'
 ```
 
-[示例文件](../examples/robot.json) 是一个平铺的 UTF-8 JSON 对象，最多 8 KiB。启动时指定本地普通文件。模型无法指定路径。文件中的数值按历史观测解释，采集时间和真实性由提供方核对。
+请将 `.\robot.json` 换成自己的关节快照路径。该文件应为一个平铺的 UTF-8 JSON 对象，最多 8 KiB。启动时指定本地普通文件。模型无法指定路径。文件中的数值按历史观测解释，采集时间和真实性由提供方核对。
 
 | 字段 | 允许值与含义 |
 | --- | --- |
@@ -54,7 +48,7 @@ python -m robopilot --robot ros2 --ask '机器人诊断'
 
 - 标准消息只汇总当前这一帧中 [DiagnosticStatus](https://github.com/ros2/common_interfaces/blob/jazzy/diagnostic_msgs/msg/DiagnosticStatus.msg) 的四个等级。最多处理 256 项。错误、警告会触发排查建议，`STALE` 表示数据过期。多个发布者的消息不会合并。这里只依据消息等级，未验证发布者身份或消息时间戳。
 - 需要定位具体关节时，现场已有的发布端需将同一时刻的读数映射到一条 `name=robopilot/snapshot` 的状态。其 `values` 使用上表的键，布尔值编码为小写字符串 `"true"`、`"false"`，缺失项直接省略。过期状态中的字段不会用于诊断。该映射是本项目约定，ROS 2 并未标准化这些键。
-- 工具结果不包含原始消息、设备唯一标识、任意状态名称、自由文本或本地路径。超时、缺少 ROS 2 包、消息异常都会返回错误，不会自动切换到模拟场景。
+- 工具结果不包含原始消息、设备唯一标识、任意状态名称、自由文本或本地路径。超时、缺少 ROS 2 包、消息异常都会直接返回错误。
 
 ## 选用 SocketCAN
 

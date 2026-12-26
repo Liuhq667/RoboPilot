@@ -8,6 +8,7 @@ from robopilot.transport import ChatError
 from robopilot.__main__ import parse
 from robopilot.operations import CHECK_PROMPT, CHECK_TOOLS, DIAGNOSTICS
 from robopilot.session import Session
+from tests.support import FIXTURES, fixture_session
 from tests.test_graph import STOP, call, message
 
 
@@ -22,6 +23,8 @@ class OperationsTests(unittest.TestCase):
             "get_memory_info": (lambda: {"当前可用内存 (GiB)": 6.25}, "内存"),
         }))
         self.enterContext(patch("robopilot.pc_tools.get_cpu_temperature", return_value={"CPU 温度 (°C)": None}))
+        self.windows = self.enterContext(patch("robopilot.system_tools._windows_events", side_effect=AssertionError))
+        self.journal = self.enterContext(patch("robopilot.system_tools._run", side_effect=AssertionError))
 
     def session(self, *args, live=False):
         opts = parse(list(args))
@@ -29,6 +32,61 @@ class OperationsTests(unittest.TestCase):
                          path=opts.snapshot, sources=opts.sources)
         self.addCleanup(result.close)
         return result
+
+    def fixture(self, healthy=False):
+        result = fixture_session(healthy=healthy)
+        self.addCleanup(result.close)
+        return result
+
+    def test_all_file_flags_reject_the_test_directory(self):
+        for flag, name in (("--log-file", "robot-demo.log"), ("--telemetry-file", "telemetry.json"),
+                           ("--training", "training.json"), ("--metrics", "ppo.csv"),
+                           ("--sim2real", "sim2real.json"), ("--mcp", "mcp.json")):
+            with self.subTest(flag=flag), self.assertRaises(ChatError):
+                parse([flag, str(FIXTURES / name)])
+        with self.assertRaises(ChatError):
+            parse(["--robot", "file", "--snapshot", str(FIXTURES / "robot.json")])
+
+    def test_missing_motor_does_not_reuse_previous_evidence(self):
+        s = self.session(live=True)
+        s.ask("/check 检查 CPU 信息")
+        self.assertIn("测试处理器", s.ask("/evidence"))
+        with patch("robopilot.telemetry._host_serial", side_effect=AssertionError) as serial:
+            self.assertIn("检测不到", s.ask("检查电机"))
+            self.assertEqual((s.last["rounds"], s.last["calls"]), (0, 0))
+            self.assertEqual(s.last["evidence"], {})
+            self.assertNotIn("测试处理器", s.ask("/evidence"))
+            self.client.send.assert_not_called()
+            serial.assert_not_called()
+
+    def test_model_cannot_invoke_unrequested_ros_or_robot_tools(self):
+        s = fixture_session(self.client)
+        self.addCleanup(s.close)
+        with patch("robopilot.telemetry.Telemetry._collect", side_effect=AssertionError) as read:
+            self.client.send.side_effect = [message(call("get_ros2_logs"))]
+            with self.assertRaises(ChatError):
+                s.ask("检查电脑的 CPU 信息")
+            request = self.client.send.call_args.args[0]
+            names = {tool["function"]["name"] for tool in request["tools"]}
+            self.assertIn("get_cpu_info", names)
+            self.assertFalse(names.intersection({"get_ros2_logs", "get_ros2_nodes", "get_topic_frequency",
+                                                "get_imu_data", "get_motor_status", "get_error_logs"}))
+            read.assert_not_called()
+
+    def test_host_check_never_probes_devices_or_ros_even_if_dependencies_exist(self):
+        with patch("robopilot.ros_read.available", return_value=True), \
+                patch("robopilot.ros_read.sample", side_effect=AssertionError) as ros, \
+                patch("robopilot.telemetry._host_serial", side_effect=AssertionError) as serial, \
+                patch("robopilot.system_tools.SystemTools.get_error_logs",
+                      return_value={"来源": "当前主机", "记录数": 2, "错误数": 1}) as logs:
+            s = self.session()
+            result = s.ask("/check")
+            self.assertIn("测试处理器", result)
+            self.assertEqual({n for n, _ in s.last["evidence"]},
+                             {"get_cpu_info", "get_memory_info", "get_cpu_temperature", "get_error_logs"})
+            logs.assert_called_once_with()
+            ros.assert_not_called()
+            serial.assert_not_called()
 
     def test_options_validate_before_key_prompt(self):
         for args in (["--logs", "file"], ["--telemetry", "file"], ["--service", "x.service --all"],
@@ -41,10 +99,13 @@ class OperationsTests(unittest.TestCase):
 
     def test_only_read_only_tools_registered(self):
         s = self.session()
-        expected = {"get_cpu_info", "get_memory_info", "get_gpu_info", "get_python_env", "get_disk_info",
-                    "inspect_training_run", "inspect_metrics", "inspect_sim2real", "get_skill", "search_knowledge", "diagnose_robot",
-                    "read_robot_status", *DIAGNOSTICS}
-        self.assertEqual(set(s._tools()), expected)
+        host = {"get_cpu_info", "get_memory_info", "get_gpu_info", "get_python_env", "get_disk_info",
+                "get_skill", "search_knowledge", "get_cpu_temperature", "get_serial_status",
+                "get_error_logs", "get_system_logs"}
+        self.assertEqual(set(s._tools()), host)
+        configured = {"inspect_training_run", "inspect_metrics", "inspect_sim2real", "diagnose_robot",
+                      "read_robot_status", *DIAGNOSTICS} - {"get_can_status"}
+        self.assertEqual(set(self.fixture()._tools()), host | configured)
         self.assertIn("get_error_logs", s.ask("/skill operations"))
         self.assertIn("串口", s.ask("/search USB 串口断连"))
         for cmd in ("/task", "/home", "/voice"):
@@ -52,16 +113,18 @@ class OperationsTests(unittest.TestCase):
         s = self.session(live=True)
         self.client.send.side_effect = [message(call("restart_service"))]
         with self.assertRaises(ChatError):
-            s.ask("为什么服务不可用？")
+            s.ask("请检查系统日志")
 
     def test_targeted_checks(self):
-        s = self.session()
+        s = self.fixture()
         for q, names in [
             ("检查系统日志、报错与服务状态", {"get_system_logs", "get_error_logs", "get_service_status"}),
             ("检查 ROS 2 节点、日志和话题频率", {"get_ros2_nodes", "get_ros2_logs", "get_topic_frequency"}),
-            ("电机输出报错是什么原因", {"get_error_logs", "get_motor_status"}),
+            ("检查 ROS 日志", {"get_ros2_logs"}),
+            ("电机输出报错是什么原因", {"get_motor_status"}),
+            ("检查电机反馈和系统错误日志", {"get_motor_status", "get_system_logs", "get_error_logs"}),
             ("帮我找一下 USB 串口故障", {"get_serial_status"}),
-            ("检查左右轮电机、IMU 和 CAN", {"get_motor_status", "get_imu_data", "get_can_status"}),
+            ("检查左右轮电机、IMU", {"get_motor_status", "get_imu_data"}),
             ("检查处理器温度", {"get_cpu_temperature"}),
             ("Linux CPU、内存和温度", {"get_cpu_info", "get_memory_info", "get_cpu_temperature"}),
         ]:
@@ -70,32 +133,39 @@ class OperationsTests(unittest.TestCase):
                 self.assertEqual({k for k, _ in s.last["evidence"]}, names)
 
     def test_general_check_and_evidence(self):
-        s = self.session()
+        s = self.fixture()
         answer = s.ask(CHECK_PROMPT)
-        for fragment in ("模拟故障", "左轮反馈超时", "IMU 不稳", "测试处理器", "6.25", "未知", "40.0", "未启用"):
+        for fragment in ("本地日志文件", "左轮反馈超时", "测试处理器", "6.25", "未知"):
             self.assertIn(fragment, answer)
+        self.assertNotRegex(answer, "话题到达频率|ROS 2 节点|IMU 不稳")
+        self.assertEqual(set(CHECK_TOOLS), {"get_cpu_info", "get_memory_info", "get_cpu_temperature", "get_error_logs"})
         self.assertEqual({k for k, _ in s.last["evidence"]}, set(CHECK_TOOLS))
         self.assertEqual(s.last["calls"], len(CHECK_TOOLS))
         self.assertIn("get_cpu_info", s.ask("/trace"))
-        self.assertIn("get_imu_data", s.ask("/evidence"))
-        self.assertIn("模拟正常", s.ask("/sample healthy"))
-        self.assertIn("IMU 稳定", s.ask("/check"))
-        self.assertIn("10/10", s.ask("机器人诊断"))
-        self.assertIn("模拟故障", s.ask("/sample demo"))
+        self.assertNotIn("get_imu_data", s.ask("/evidence"))
+        normal = self.fixture(healthy=True)
+        self.assertIn("IMU 稳定", normal.ask("/check 检查 IMU"))
+        self.assertIn("10/10", normal.ask("机器人诊断"))
         self.assertIn("8/10", s.ask("机器人诊断"))
 
     def test_files_never_activate_other_sources(self):
-        with patch("robopilot.system_tools._run") as journal, patch("robopilot.telemetry._host_serial") as serial:
-            s = self.session("--telemetry-file", "examples/telemetry.json")
-            self.assertIn("未配置", s.ask("只检查系统日志"))
+        telemetry = self.temp / "driver.json"
+        log = self.temp / "events.log"
+        telemetry.write_bytes((FIXTURES / "telemetry.json").read_bytes())
+        log.write_bytes((FIXTURES / "robot-demo.log").read_bytes())
+        with patch("robopilot.telemetry._host_serial") as serial:
+            s = self.session("--telemetry-file", str(telemetry))
+            self.assertIn("检测不到", s.ask("只检查系统日志"))
             self.assertIn("左轮反馈超时", s.ask("检查电机"))
-            self.assertIn("没有关节快照", s.ask("机器人诊断"))
-            t = self.session("--log-file", "examples/robot-demo.log")
+            self.assertIn("检测不到", s.ask("机器人诊断"))
+            t = self.session("--log-file", str(log))
             self.assertIn("左轮反馈超时", t.ask("检查日志报错"))
-            self.assertIn("未采集", t.ask("检查串口"))
-            with self.assertRaises(ChatError):
-                t.ask("/sample demo")
-            journal.assert_not_called()
+            self.assertIn("检测不到", t.ask("检查串口"))
+            original = t.ask("/sources")
+            t.ask("/sample demo")
+            self.assertEqual(t.ask("/sources"), original)
+            self.journal.assert_not_called()
+            self.windows.assert_not_called()
             serial.assert_not_called()
 
     def test_bad_input_never_becomes_demo(self):

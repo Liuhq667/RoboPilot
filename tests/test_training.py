@@ -3,7 +3,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from robopilot.training import DEMO, inspect_training_run
+from robopilot.training import inspect_training_run
+
+
+DEMO = Path(__file__).parent / "fixtures" / "training.json"
 
 
 class TrainingTests(unittest.TestCase):
@@ -16,16 +19,17 @@ class TrainingTests(unittest.TestCase):
         return inspect_training_run(self.file)
 
     def test_demo_report_is_traceable(self):
-        report = inspect_training_run()
-        self.assertEqual(report["来源"], "训练模拟样例")
+        self.assertIn("未指定", inspect_training_run()["错误"])
+        report = inspect_training_run(DEMO)
+        self.assertEqual(report["来源"], "本地训练摘要")
         self.assertEqual(len(report["待复核"]), 5)
         self.assertIn("16.0%", str(report["指标"]))
         self.assertIn("13.2 ms", str(report["指标"]))
         self.assertNotIn("demo3", str(report))
 
-    def test_comparison_is_still_a_simulation(self):
+    def test_comparison_uses_only_chosen_file(self):
         report = inspect_training_run(DEMO.with_name("training_comparison.json"))
-        self.assertEqual(report["来源"], "训练模拟样例")
+        self.assertEqual(report["来源"], "本地训练摘要")
         self.assertEqual(report["待复核"], [])
         self.assertIn("2.0%", str(report["指标"]))
 

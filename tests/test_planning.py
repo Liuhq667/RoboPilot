@@ -9,6 +9,7 @@ from robopilot.operations import Sources
 from robopilot.providers import Client
 from robopilot.session import Session
 from robopilot.transport import ChatError
+from tests.support import FIXTURES, fixture_session
 from tests.test_graph import call, message, STOP
 
 
@@ -19,7 +20,7 @@ class PlanningTests(unittest.TestCase):
         self.client.send = Mock(return_value=STOP)
 
     def session(self, live=False, **kwargs):
-        s = Session(self.client if live else None, db=":memory:", **kwargs)
+        s = fixture_session(self.client if live else None, **kwargs)
         self.addCleanup(s.close)
         return s
 
@@ -41,7 +42,7 @@ class PlanningTests(unittest.TestCase):
         self.assertIn("调整计划", s.ask("/trace"))
         self.assertIn("并行采集", s.ask("/trace"))
         self.assertIn("已取证", s.ask("/plan"))
-        s.ask("/sample healthy")
+        s = self.session(live=True, healthy=True)
         s.ask("不要联网，" + question)
         self.assertEqual(s.last["checklist"].keys(), initial)
         self.assertEqual(s.last["calls"], 3)
@@ -51,8 +52,9 @@ class PlanningTests(unittest.TestCase):
 
     def test_unconfigured_telemetry_stays_unknown(self):
         s = self.session(sources=Sources(logs="off", telemetry="off"))
-        self.assertIn("证据不足", s.ask("机器人突然失衡"))
-        self.assertEqual(s.ask("/plan").count("证据不足"), 3)
+        self.assertIn("检测不到", s.ask("机器人突然失衡"))
+        self.assertEqual(s.last["calls"], 0)
+        self.assertFalse(s.last["evidence"])
         self.assertNotIn("模拟故障", s.ask("/evidence"))
 
     def test_restricts_declined_tools_in_preview_execution_and_live_agent(self):
@@ -74,7 +76,7 @@ class PlanningTests(unittest.TestCase):
         self.client.send.side_effect = [
             message(call("propose_plan", json.dumps({"steps": "get_imu_data,get_motor_status"}))),
             message(call("get_imu_data")), STOP]
-        answer = s.ask("帮我做一项复杂诊断")
+        answer = s.ask("帮我综合检查 IMU 和电机")
         self.assertIn("计划中未执行的检查 · get_motor_status", answer)
         self.assertIn("模型计划", s.ask("/trace"))
         self.assertEqual(s.last["checklist"]["get_imu_data"]["进度"], "已取证")
@@ -88,7 +90,7 @@ class PlanningTests(unittest.TestCase):
         s = self.session(live=True)
         self.client.send.side_effect = [
             message(call("propose_plan", json.dumps({"steps": "get_imu_data,erase_files"}))), STOP]
-        s.ask("测试计划")
+        s.ask("检查 IMU 和电机并制定计划")
         self.assertIn("错误", s.ask("/evidence"))
         self.assertNotIn("erase_files", s.ask("/plan"))
         self.assertEqual(s.last["calls"], 1)
@@ -100,7 +102,9 @@ class PlanningTests(unittest.TestCase):
         self.assertIn("并行采集", s.ask("/trace"))
         self.assertIn("首末", s.ask("/evidence"))
         self.assertIn("动作尺度", s.ask("/evidence"))
-        self.assertIn("YOLO", s.ask("/check 分析 YOLO 的 mAP"))
+        yolo = self.session(live=True, metrics=FIXTURES / "yolo.csv")
+        self.assertIn("YOLO", yolo.ask("/check 分析 YOLO 的 mAP"))
+        self.assertIn("inspect_metrics", yolo.ask("/evidence"))
         self.assertIn("PPO", s.ask("/check PPO训练日志"))
         self.assertIn("分别指定", s.ask("/check PPO 和 YOLO 训练曲线"))
         self.assertFalse(s.last["evidence"])
@@ -117,7 +121,7 @@ class PlanningTests(unittest.TestCase):
     def test_personal_file_does_not_mix_with_missing_sample(self):
         with TemporaryDirectory() as folder:
             file = Path(folder) / "sensitive-filename.csv"
-            s = self.session(metrics=file)
+            s = self.session(metrics=file, sim2real=None, training=None)
             q = "/check PPO 训练曲线和 Sim2Real 检查"
             failed = s.ask(q)
             self.assertNotIn("模拟样例", failed)
@@ -130,12 +134,25 @@ class PlanningTests(unittest.TestCase):
             self.assertNotIn("sensitive-filename", s.ask("/sources"))
             self.assertNotIn("训练模拟样例", s.ask("/check 训练摘要"))
 
+    def test_production_session_refuses_synthetic_sim2real_even_if_renamed(self):
+        with TemporaryDirectory() as folder:
+            renamed = Path(folder) / "custom.json"
+            renamed.write_bytes((FIXTURES / "sim2real.json").read_bytes())
+            s = Session(db=":memory:", source="off", sources=Sources(logs="off", telemetry="off"),
+                        sim2real=renamed)
+            self.addCleanup(s.close)
+            answer = s.ask("/check Sim2Real 检查")
+            self.assertNotIn("12.4 ms", answer)
+            self.assertRegex(answer, "合成|synthetic|测试")
+            self.assertNotIn("动作尺度", s.ask("/evidence"))
+            self.assertNotIn("custom.json", answer)
+
     def test_mcp_is_opt_in_only(self):
         s = self.session()
         self.assertIn("默认关闭", s.ask("/mcp"))
         with self.assertRaises(ChatError):
             s.ask("/mcp mcp_demo_health")
-        s = self.session(live=True, mcp="examples/mcp.json")
+        s = self.session(live=True, mcp=FIXTURES / "mcp.json")
         with patch("subprocess.Popen", side_effect=AssertionError):
             self.assertIn("mcp_demo_health", s.ask("/mcp"))
             s.ask("/check 你好")

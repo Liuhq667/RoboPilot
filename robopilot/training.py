@@ -4,7 +4,6 @@ from pathlib import Path
 import re
 
 
-DEMO = Path(__file__).resolve().parents[1] / "examples" / "training.json"
 
 
 def _unique(pairs):
@@ -86,14 +85,14 @@ def _policy(part, issues):
 
 
 def inspect_training_run(path=None):
-    source = "训练模拟样例" if path is None else "本地训练摘要"
+    if path is None:
+        return {"来源": "未配置", "错误": "未指定 --training，检测不到训练摘要数据。"}
+    source = "本地训练摘要"
     try:
-        file = DEMO if path is None else Path(path)
+        file = Path(path)
         if (file.suffix.lower() != ".json" or str(file).startswith(("\\\\", "//"))
                 or file.is_symlink() or not file.is_file()):
             raise ValueError
-        if file.resolve() in (DEMO, DEMO.with_name("training_comparison.json")):
-            source = "训练模拟样例"
         with file.open("rb") as stream:
             raw = stream.read(65537)
         if len(raw) > 65536:
@@ -110,4 +109,4 @@ def inspect_training_run(path=None):
                 "未提供": sorted(checks.keys() - data.keys()),
                 "限制": "只核对摘要，未训练、未运行策略，不能据此批准真机部署。"}
     except (OSError, ValueError, RecursionError, TypeError, OverflowError):
-        return {"来源": source, "错误": "无法解析训练摘要，请对照 examples/training.json 检查字段、数值和 64 KiB 上限。"}
+        return {"来源": source, "错误": "无法解析训练摘要，请检查字段、数值和 64 KiB 上限。"}

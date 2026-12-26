@@ -12,11 +12,12 @@ from robopilot.providers import Client
 from robopilot.privacy import safe_text
 from robopilot.session import Session
 from robopilot.ui import BLOCKED, PilotApp, parser
+from tests.support import fixture_session
 
 
 class FakeSession:
     mode = "offline"
-    source = "demo"
+    source = "off"
     model = "离线规则"
     safe = staticmethod(safe_text)
     reply = ("### 检测结果\n\n| 位置 | 检测结果 |\n|---|---|\n| 左臂 3、4 | 无应答 |\n\n"
@@ -59,14 +60,14 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
         self.app = PilotApp(self.session)
 
     async def test_real_session_locomotion_and_evidence(self):
-        session = Session(db=":memory:")
+        session = fixture_session()
         self.addCleanup(session.close)
         app = PilotApp(session)
         async with app.run_test(size=(128, 40)) as pilot:
             await send(app, pilot, "分析训练摘要，检查强化学习、模仿学习和策略部署。")
             await completed(app, pilot)
             self.assertEqual(session.last["rounds"], 3)
-            self.assertIn("训练模拟样例", app.query_one(Markdown).source)
+            self.assertIn("本地训练摘要", app.query_one(Markdown).source)
             self.assertIn("观测维度不匹配", app.query_one(Markdown).source)
             app.prompt.value = "/evidence"
             await pilot.press("enter")
@@ -75,7 +76,7 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(session.turns), 1)
 
     async def test_chat_first_and_direct_diagnosis(self):
-        session = Session(db=":memory:")
+        session = fixture_session()
         self.addCleanup(session.close)
         app = PilotApp(session)
         async with app.run_test(size=(80, 24)) as pilot:
@@ -89,7 +90,8 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.prompt.value, "")
             app.prompt.value = CHECK_PROMPT
             self.assertFalse(session.turns)
-            with patch.dict("robopilot.pc_tools.TOOLS", {
+            with patch("robopilot.pc_tools.get_cpu_temperature", return_value={"CPU 温度 (°C)": None}), \
+                    patch.dict("robopilot.pc_tools.TOOLS", {
                     "get_cpu_info": (lambda: {"型号": "测试处理器"}, "CPU"),
                     "get_memory_info": (lambda: {"内存": "测试内存"}, "内存")}):
                 await pilot.press("enter")
@@ -100,7 +102,7 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_direct_local_analysis_works_without_api(self):
         from unittest.mock import Mock
-        session = Session(db=":memory:", store=Mock(profiles=Mock(return_value=[])))
+        session = fixture_session(store=Mock(profiles=Mock(return_value=[])))
         self.addCleanup(session.close)
         app = PilotApp(session, chat_first=True)
         async with app.run_test(size=(90, 26)) as pilot:
@@ -151,7 +153,7 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
                     self.assertLessEqual(abs(box.x + box.right - width), 1)
 
     async def test_local_check_does_not_claim_online_model_replied(self):
-        session = Session(Client("qwen", "qwen-plus", "test", "sample-fake-key"), db=":memory:")
+        session = fixture_session(Client("qwen", "qwen-plus", "test", "sample-fake-key"))
         self.addCleanup(session.close)
         app = PilotApp(session)
         with patch("robopilot.providers.post_chat", side_effect=AssertionError("不应联网")):
@@ -330,9 +332,7 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one(Markdown).source, "已恢复")
 
     async def test_offline_graph_and_archive_switch(self):
-        from robopilot.session import Session
-
-        session = Session(db=":memory:", save_history=True)
+        session = fixture_session(save_history=True)
         self.addCleanup(session.close)
         app = PilotApp(session)
         async with app.run_test(size=(120, 32)) as pilot:

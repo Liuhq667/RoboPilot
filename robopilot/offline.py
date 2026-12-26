@@ -3,7 +3,7 @@ import re
 
 from .pc_tools import TOOLS as PC_TOOLS
 from .planning import analysis_tasks, balance_steps, balance_task, evidence_gap, is_concept, scope
-from .operations import CHECK_TOOLS, LOGS, report as operations_report, targets
+from .operations import CHECK_TOOLS, LOGS, pc_targets, report as operations_report, targets
 
 
 def _answer(text):
@@ -129,7 +129,7 @@ def respond(request):
             return calls
         intro = "不同文件分别分析。请先核对策略版本、任务与评估条件，再比较指标。\n\n" if len(tasks) > 1 else ""
         return _answer(intro + "\n\n".join(_analysis_report(results.get(name, {"错误": "未取得该项数据。"}))
-                                            for name in tasks))
+                                            for name in tasks if name in registered))
 
     if balance_task(q):
         if calls := choose(*balance_steps(results)):
@@ -137,7 +137,7 @@ def respond(request):
         return _answer(_balance_report(results))
 
     if names := targets(q):
-        if not all(name in registered for name in names):
+        if not any(name in registered for name in names):
             return _answer("所需工具未启用。用 /tools 和 /sources 核对当前工具和数据来源。")
         if names == list(CHECK_TOOLS):
             if calls := choose(*(name for name in names if name in LOGS)):
@@ -161,13 +161,13 @@ def respond(request):
                        + "\n\n缺少的模块 · " + missing + "。 " + report["限制"] + _references(results))
 
     if ("read_robot_status" in registered and "diagnose_robot" in registered
-            and re.search("机器人|关节|电机|机械臂|末端|canable|ros ?2|故障|总线", q)
+            and re.search("机器人|关节|电机|机械臂|末端|canable|ros ?2|总线", q)
             and not re.search("yolo|深度学习", q)):
         if calls := choose("read_robot_status", skill="robot"):
             return calls
         snapshot = results["read_robot_status"]
         if "错误" in snapshot:
-            return _answer("无法诊断。 " + snapshot["错误"] + " 未切换到模拟数据。")
+            return _answer("无法诊断。 " + snapshot["错误"])
         if calls := choose("diagnose_robot"):
             return calls
         summary = results["diagnose_robot"]
@@ -190,15 +190,10 @@ def respond(request):
             return calls
         return _answer(_pc_summary(results, True))
 
-    topics = {"get_cpu_info": "cpu|处理器", "get_gpu_info": "显卡|gpu|显存",
-              "get_memory_info": "内存|ram", "get_disk_info": "磁盘|硬盘|[a-z] ?盘|剩余空间",
-              "get_python_env": "环境|python|torch"}
-    selected = [name for name, pattern in topics.items() if re.search(pattern, q)]
-    if not selected and re.search("电脑|本机|硬件", q):
-        selected = list(PC_TOOLS)
+    selected = pc_targets(q)
     if selected:
         if calls := choose(*selected):
             return calls
         return _answer(_pc_summary(results, False))
-    return _answer("当前是离线规则演示。可以试试“运维体检”“检查 YOLO 环境”“检查训练摘要”，"
+    return _answer("当前使用本地诊断。可以试试“运维体检”“检查 YOLO 环境”“检查训练摘要”，"
                    "或用 /search 检索知识库。自由对话需要开启 --live。")

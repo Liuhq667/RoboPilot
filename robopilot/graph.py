@@ -1,6 +1,7 @@
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from time import perf_counter
 from typing import TypedDict
 
@@ -10,6 +11,7 @@ from langsmith import tracing_context
 from .transport import ChatError
 from .tools import run, validate
 from .planning import review
+from .pc_tools import TOOLS as PC_TOOLS
 
 
 SYSTEM = (
@@ -21,7 +23,7 @@ SYSTEM = (
     "电脑读数只描述运行助手的主机。关节快照和运维遥测可能来自不同环境，先核实来源再分析。"
     "日志先后顺序不能证明因果，未启用的接口不算故障。证据充足就总结，不重复查询相同读数。"
     "运维体检用 get_error_logs 获取错误分类和计数，需要逐条事件时才查 get_system_logs。"
-    "区分模拟、快照、实测和推断。硬件信息不能证明 CUDA 可用，当前 Python 不代表其他环境。"
+    "本轮无实测则明确说明，没有设备反馈不能宣称故障或正常。不得编造观测或沿用旧样例。区分文件快照、实测和推断。硬件信息不能证明 CUDA 可用，当前 Python 不代表其他环境。"
     "训练指标只供排查，不给出真机放行结论。设备操作留给开发者按独立验证流程处理。"
     "先确定任务目标，再按证据调整计划。用户限制优先于候选步骤，未执行的项目不声称已检查。"
     "复杂诊断可在首批用 propose_plan 登记候选工具，多个独立检查可同批提出。计划本身不算证据。"
@@ -97,14 +99,21 @@ def build_graph(tools, decide, safe, emit, check_cancel=lambda: None, *,
         for _, name, args in state["pending"]:
             identity = name, json_text(args)
             if identity not in evidence:
-                jobs[identity] = (tools[name], args)
+                jobs[identity] = (name, tools[name], args)
 
         def collect(job):
             check_cancel()
-            tool, args = job
-            return run(tool, args, safe)
+            name, tool, args = job
+            data = run(tool, args, safe)
+            if name in PC_TOOLS:
+                data = {"来源": "助手所在主机", **data}
+                if set(data) == {"来源", "说明"}:
+                    data["错误"] = data.pop("说明")
+            if "来源" in data and name != "search_knowledge" and "采集时间" not in data:
+                data = {**data, "采集时间": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            return data
 
-        parallel = len(jobs) > 1 and all(tool.parallel for tool, _ in jobs.values())
+        parallel = len(jobs) > 1 and all(tool.parallel for _, tool, _ in jobs.values())
         if parallel:
             emit(f"并行采集 · {len(jobs)} 项只读检查")
             with ThreadPoolExecutor(max_workers=3, thread_name_prefix="RoboPilot") as pool:
@@ -156,6 +165,9 @@ def build_graph(tools, decide, safe, emit, check_cancel=lambda: None, *,
             if name == "search_knowledge":
                 sources.extend(hit["来源"] for hit in data.get("结果", []))
         footer = "\n\n参考来源 · " + "、".join(dict.fromkeys(sources)) if sources else ""
+        times = [data["采集时间"] for data in state["evidence"].values() if "采集时间" in data]
+        if times:
+            footer += "　读取于 " + max(times)
         proposed = {step for (name, _), data in state["evidence"].items()
                     if name == "propose_plan" for step in data.get("计划", [])}
         unchecked = sorted(proposed - {name for name, _ in state["evidence"]})

@@ -12,12 +12,15 @@ from robopilot.telemetry import Telemetry
 
 METHODS = ("get_ros2_nodes", "get_ros2_logs", "get_topic_frequency", "get_can_status",
            "get_motor_status", "get_imu_data", "get_serial_status")
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 class TelemetryTests(unittest.TestCase):
-    def test_demo_healthy_and_snapshot_are_local_and_bounded(self):
+    def test_only_explicit_snapshot_files_report_device_data(self):
         with patch.object(ros_read, "sample") as ros, patch.object(telemetry, "Robot") as can:
-            for obj in (Telemetry(), Telemetry("healthy"), Telemetry("file", path=telemetry.EXAMPLE)):
+            fault = Telemetry("file", path=FIXTURES / "telemetry.json")
+            healthy = Telemetry("file", path=FIXTURES / "telemetry-healthy.json")
+            for obj in (fault, healthy):
                 for method in METHODS:
                     data = getattr(obj, method)()
                     self.assertIn("来源", data)
@@ -26,15 +29,31 @@ class TelemetryTests(unittest.TestCase):
                 self.assertEqual(obj.get_can_status()["状态"], "未启用")
             ros.assert_not_called()
             can.assert_not_called()
-        self.assertIn("左轮反馈超时", Telemetry().get_motor_status()["状态"])
-        self.assertEqual(Telemetry().get_imu_data()["状态"], "IMU 不稳")
-        self.assertEqual(Telemetry().get_serial_status()["状态"], "USB 串口抖动")
-        self.assertEqual(Telemetry("healthy").get_topic_frequency()["频率 (Hz)"], 100)
-        self.assertEqual(Telemetry().get_topic_frequency()["频率 (Hz)"], 40)
-        self.assertEqual(Telemetry().get_motor_status()["来源"], "模拟故障")
-        self.assertEqual(Telemetry("healthy").get_motor_status()["来源"], "模拟正常")
-        self.assertEqual(obj.get_motor_status()["来源"], "模拟故障 · 文件样例")
+        self.assertIn("左轮反馈超时", fault.get_motor_status()["状态"])
+        self.assertEqual(fault.get_imu_data()["状态"], "IMU 不稳")
+        self.assertEqual(fault.get_serial_status()["状态"], "USB 串口抖动")
+        self.assertEqual(healthy.get_topic_frequency()["频率 (Hz)"], 100)
+        self.assertEqual(fault.get_topic_frequency()["频率 (Hz)"], 40)
+        self.assertEqual(fault.get_motor_status()["来源"], "本地遥测快照")
+        self.assertEqual(healthy.get_motor_status()["来源"], "本地遥测快照")
         self.assertIn("serial_bridge", obj.get_ros2_nodes()["白名单节点"])
+
+    def test_default_motor_check_does_not_probe_other_hardware(self):
+        with patch.object(ros_read, "sample") as ros, patch("robopilot.robot._socketcan") as can, \
+                patch.object(telemetry, "_host_serial") as serial, patch("importlib.util.find_spec") as lookup:
+            obj = Telemetry()
+            motors = obj.get_motor_status()
+            self.assertEqual(motors["状态"], "未采集")
+            self.assertIn("电机", motors["说明"])
+            self.assertNotIn("超时", str(motors))
+            self.assertIn("IMU", obj.get_imu_data()["说明"])
+            lookup.assert_not_called()
+            for method in (obj.get_ros2_logs, obj.get_ros2_nodes, obj.get_topic_frequency):
+                self.assertEqual(method()["状态"], "未采集")
+                self.assertIn("ROS 2", method()["说明"])
+            ros.assert_not_called()
+            can.assert_not_called()
+            serial.assert_not_called()
 
     def test_host_only_enumerates_candidates_when_asked(self):
         with patch.object(telemetry.sys, "platform", "linux"), patch.object(telemetry.os, "listdir") as ls:
@@ -70,7 +89,8 @@ class TelemetryTests(unittest.TestCase):
             self.assertIn("错误", Telemetry(can_enabled=True).get_can_status())
 
     def test_invalid_source_topic_and_can_flag_are_refused(self):
-        for options in ({"source": "other"}, {"topic": "/private"}, {"can_enabled": "false"}):
+        for options in ({"source": "other"}, {"source": "demo"}, {"source": "healthy"},
+                        {"topic": "/private"}, {"can_enabled": "false"}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 Telemetry(**options)
         with self.assertRaises(ValueError):
@@ -108,6 +128,17 @@ def driver(level=0, **fields):
 
 
 class RosTests(unittest.TestCase):
+    def test_dependency_probe_never_opens_a_ros_node(self):
+        names = {"rclpy", "rcl_interfaces", "sensor_msgs", "diagnostic_msgs"}
+        with patch.object(ros_read, "sample") as sample, patch("importlib.util.find_spec") as lookup:
+            lookup.side_effect = lambda name: object() if name in names else None
+            self.assertTrue(ros_read.available())
+            names.remove("diagnostic_msgs")
+            self.assertFalse(ros_read.available())
+            lookup.side_effect = ValueError("invalid module metadata")
+            self.assertFalse(ros_read.available())
+            sample.assert_not_called()
+
     def test_real_adapter_boundary_uses_aggregates(self):
         obj = ros_read.Window("/imu/data")
         obj.receive("/rosout", NS(level=40, msg="private USB serial timeout", file="/private"))

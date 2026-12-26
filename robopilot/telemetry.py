@@ -12,31 +12,13 @@ from .robot import Robot
 
 
 TOPICS = ros_read.TOPICS
-SOURCES = {"demo": "模拟故障", "healthy": "模拟正常",
-           "file": "本地遥测快照", "ros2": "ROS 2 订阅 · 3 秒窗口", "host": "本机系统"}
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "telemetry.json"
+SOURCES = {"file": "本地遥测快照", "ros2": "ROS 2 订阅 · 3 秒窗口", "host": "本机系统"}
 SERIAL = {"ok": "USB 串口正常", "jitter": "USB 串口抖动", "offline": "USB 串口离线",
           "missing": "未发现 USB 串口设备", "fault": "USB 串口报错"}
 WHEEL = {"ok": "反馈正常", "timeout": "反馈超时", "offline": "离线", "fault": "驱动报错"}
 IMU = {"stable": "IMU 稳定", "unstable": "IMU 不稳", "missing": "未发现 IMU", "fault": "IMU 报错"}
 FLAGS = {"serial": SERIAL, "left": WHEEL, "right": WHEEL, "imu": IMU}
 LOG_KEYS = {*ros_read.LEVELS.values(), "OTHER", *ros_read.KEYWORDS}
-
-
-def _demo(healthy):
-    return {
-        "nodes": list(ros_read.NODES[:4]), "node_count": 4,
-        "logs": {"WARN": 0, "ERROR": 0, "FATAL": 0, "INFO": 4} if healthy else
-                {"WARN": 3, "ERROR": 1, "FATAL": 0, "serial": 2, "timeout": 1, "imu": 1},
-        "topics": {"/imu/data": [201 if healthy else 81, 2000],
-                   "/joint_states": [101 if healthy else 31, 2000], "/diagnostics": [3, 2000],
-                   "/rosout": [4, 1800], "/odom": [41, 2000], "/cmd_vel": [0, 0]},
-        "driver": {"serial": "ok" if healthy else "jitter", "baud": 115200,
-                   "max_gap_ms": 11 if healthy else 148, "left": "ok" if healthy else "timeout",
-                   "right": "ok", "right_rad_s": 1.25, "imu": "stable" if healthy else "unstable"},
-        "imu": {"gyro_count": 201 if healthy else 81, "gyro_rms_rad_s": 0.03 if healthy else 0.74,
-                "accel_count": 201 if healthy else 81, "accel_mean_m_s2": 9.81 if healthy else 9.92},
-    }
 
 
 def _unique(pairs):
@@ -59,7 +41,7 @@ def _file(path):
     text = raw.decode("utf-8-sig").strip()
     if ext == ".jsonl":
         text = text.splitlines()[-1]
-    return json.loads(text, object_pairs_hook=_unique), path.resolve() == EXAMPLE
+    return json.loads(text, object_pairs_hook=_unique)
 
 
 def _count(n):
@@ -173,11 +155,13 @@ def _report(kind, data, topic):
             result["加速度样本数"] = imu["accel_count"]
             result["加速度模长均值 (m/s²)"] = round(imu["accel_mean_m_s2"], 4)
         return result
-    return {"状态": "未采集", "说明": "无对应观测，不能判断设备是否离线。"}
+    label = {"motors": "电机反馈", "imu": "IMU 读数", "nodes": "ROS 2 节点数据",
+             "logs": "ROS 2 日志", "frequency": "ROS 2 话题数据", "serial": "串口状态"}[kind]
+    return {"状态": "未采集", "说明": f"未检测到{label}，无法判断设备状态。"}
 
 
 class Telemetry:
-    def __init__(self, source="demo", *, path=None, topic="/imu/data", can_enabled=False):
+    def __init__(self, source="host", *, path=None, topic="/imu/data", can_enabled=False):
         if source not in SOURCES or topic not in TOPICS or type(can_enabled) is not bool:
             raise ValueError("遥测来源、话题或 CAN 开关无效。")
         self.source, self.path, self.topic = source, path, topic
@@ -188,15 +172,12 @@ class Telemetry:
 
     def _collect(self):
         if self.source == "file":
-            data, example = _file(self.path)
-            if example:
-                self.label = "模拟故障 · 文件样例"
-            return _checked(data)
+            return _checked(_file(self.path))
         if self.source == "ros2":
             return _checked(ros_read.sample(self.topic))
         if self.source == "host":
             return {}
-        return _demo(self.source == "healthy")
+        raise ValueError
 
     def _read(self, kind):
         with self._lock:

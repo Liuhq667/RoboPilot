@@ -1,6 +1,6 @@
 # RoboPilot 自定义设置和用量
 
-双击 [RoboPilot-Online.cmd](../RoboPilot-Online.cmd)。在输入框下方添加 API 或选择型号，核对服务商后点击“设置”打开[设置面板](settings.svg)。点“保存”应用修改，点“取消”放弃修改。若只想熟悉操作，可先双击 [RoboPilot.cmd](../RoboPilot.cmd) 进入离线演示。
+双击 [RoboPilot-Online.cmd](../RoboPilot-Online.cmd)。在输入框下方添加 API 或选择型号，核对服务商后点击“设置”打开[设置面板](settings.svg)。点“保存”应用修改，点“取消”放弃修改。若只想熟悉操作，可先双击 [RoboPilot.cmd](../RoboPilot.cmd) 使用本地工具诊断。
 
 ## 一次提问会扣几次费用
 

@@ -10,9 +10,10 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from robopilot import serial_capture as capture
-from robopilot.telemetry import EXAMPLE, Telemetry
+from robopilot.telemetry import Telemetry
 
 
+EXAMPLE = Path(__file__).resolve().parent / "fixtures" / "telemetry.json"
 FRAME = b'{"driver":{"left":"timeout","serial":"jitter"}}\n'
 
 
@@ -32,7 +33,7 @@ class CaptureTests(unittest.TestCase):
             [sys.executable, "-X", "utf8", "-m", "robopilot.serial_capture",
              "--stdin", "--out", str(self.path)],
             input=packet + b"private\n", capture_output=True, timeout=10,
-            cwd=EXAMPLE.parents[1],
+            cwd=EXAMPLE.parents[2],
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(b"private", result.stdout + result.stderr + self.path.read_bytes())

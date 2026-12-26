@@ -1,4 +1,5 @@
 from copy import deepcopy
+import ctypes
 from datetime import datetime, timezone
 import json
 import os
@@ -12,13 +13,55 @@ from threading import Lock
 from .privacy import safe_text
 
 
-SOURCES = {"demo": "模拟故障", "healthy": "模拟正常",
-           "file": "本地日志文件", "host": "Linux 主机"}
-DEMO = Path(__file__).resolve().parents[1] / "examples" / "robot-demo.log"
-HEALTHY = ("2026-01-10T09:00:00Z INFO Started robot.service\n"
-           "2026-01-10T09:00:01Z INFO Robot ready")
+HOSTS = {"win32": "Windows 系统事件", "linux": "Linux systemd 日志"}
+SOURCES = {"file": "本地日志文件", "host": HOSTS.get(sys.platform, "本机日志不受支持")}
 MAX_BYTES = 64 * 1024
 MAX_LINES = 120
+WINDOWS_QUERY = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+try {
+    $now = [DateTime]::Now
+    $filter = @{LogName='System'; Level=1,2,3; StartTime=$now.AddHours(-24); EndTime=$now}
+    $rows = @(Get-WinEvent -FilterHashtable $filter -MaxEvents 120 | ForEach-Object {
+        [PSCustomObject]@{
+            id = $_.Id
+            level = $_.Level
+            provider = $_.ProviderName
+            time = $_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [cultureinfo]::InvariantCulture)
+        }
+    })
+    ConvertTo-Json -InputObject $rows -Compress
+} catch {
+    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') { '[]' }
+    elseif ($_.Exception -is [System.UnauthorizedAccessException]) { exit 5 }
+    else { exit 1 }
+}
+"""
+WINDOWS_LEVELS = {1: "严重", 2: "错误", 3: "警告"}
+WINDOWS_CATEGORIES = {
+    "microsoft-windows-kernel-power": "内核电源事件",
+    "microsoft-windows-kernel-processor-power": "内核电源事件",
+    "microsoft-windows-kernel-boot": "系统启动事件",
+    "microsoft-windows-wer-systemerrorreporting": "系统错误报告",
+    "microsoft-windows-distributedcom": "DCOM 组件事件",
+    "microsoft-windows-windowsupdateclient": "系统更新事件",
+    "microsoft-windows-tpm-wmi": "平台模块事件",
+    "microsoft-windows-whea-logger": "硬件错误报告",
+    "microsoft-windows-kernel-pnp": "设备即插即用事件",
+    "microsoft-windows-userpnp": "设备即插即用事件",
+    "microsoft-windows-driverframeworks-usermode": "驱动框架事件",
+    "microsoft-windows-resource-exhaustion-detector": "资源不足事件",
+    "service control manager": "服务控制事件",
+    "disk": "存储事件", "stornvme": "存储事件", "storahci": "存储事件",
+    "ntfs": "文件系统事件", "microsoft-windows-ntfs": "文件系统事件",
+    "display": "显示驱动事件", "nvlddmkm": "显示驱动事件",
+    "microsoft-windows-dns-client": "DNS 客户端事件",
+    "microsoft-windows-dhcp-client": "网络配置事件",
+    "microsoft-windows-wlan-autoconfig": "网络配置事件",
+    "tcpip": "网络配置事件",
+    "schannel": "安全通道事件",
+}
 
 RULES = [
     ("USB 串口断连", r"(?:usb[ _-]?(?:serial|串口)|ttyusb|ttyacm).{0,72}(?:disconnect|detach|断开|掉线|断连)",
@@ -53,6 +96,25 @@ RULES = [
 PATTERNS = [(name, re.compile(pattern, re.I)) for name, pattern, _ in RULES]
 ADVICE = {name: advice for name, _, advice in RULES}
 ADVICE["未分类"] = "请在本地按时间核对原始记录，当前摘要无法识别原因。"
+ADVICE.update({
+    "内核电源事件": "核对重启、休眠与供电记录，单凭事件不能确定掉电原因。",
+    "系统启动事件": "对照启动时间和启动过程的其他告警。",
+    "系统错误报告": "核对同一时段系统错误报告和重启记录。",
+    "DCOM 组件事件": "核对事件时间与程序故障是否一致，单条警告不能说明服务异常。",
+    "系统更新事件": "核对本机更新历史及安装结果。",
+    "平台模块事件": "查阅本机对应事件的详细说明及固件记录。",
+    "硬件错误报告": "在本机查看对应的硬件错误详情及是否反复发生。",
+    "设备即插即用事件": "核对同一时段的设备枚举与驱动记录。",
+    "驱动框架事件": "核对对应设备和驱动的加载状态。",
+    "资源不足事件": "核对当时的系统资源占用和应用状态。",
+    "服务控制事件": "按事件时间与 ID 在本机确认具体服务及其依赖。",
+    "存储事件": "核对磁盘和控制器的健康记录，不能仅凭事件判断磁盘损坏。",
+    "文件系统事件": "核对对应卷的文件系统与存储设备状态。",
+    "显示驱动事件": "核对同一时段的图形负载及驱动记录。",
+    "DNS 客户端事件": "对照同一时段的网络连接和名称解析状态。",
+    "网络配置事件": "核对事件发生时的网络可用性与连接状态。",
+    "安全通道事件": "对照故障时间查看本机应用的连接日志。",
+})
 CODES = re.compile(r"\b(?:EIO|EACCES|ENODEV|ENOENT|ETIMEDOUT|ENOSPC|ECONNRESET|ENOMEM|EPIPE)\b")
 TIME = re.compile(r"^\[?(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d{1,6})?(?:Z|[+-]\d\d:?\d\d)?)")
 CLOCK = re.compile(r"^\[?(?:([A-Z][a-z]{2})\s+(\d\d?)\s+)?(\d\d):(\d\d):(\d\d)\b")
@@ -61,7 +123,9 @@ ERROR = re.compile(r"\b(?:err|[a-z]{0,32}error|fatal|critical|failed|panic|excep
 WARN = re.compile(r"\bwarn(?:ing)?\b|警告|告警", re.I)
 
 
-def validate_service(name: str) -> str:
+def validate_service(name: str | None) -> str | None:
+    if name is None:
+        return None
     if (not safe_text(name) or ".." in name or
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(?:@[A-Za-z0-9_.-]{1,40})?\.service", name)):
         raise ValueError("请指定单个服务名，如 robot.service。")
@@ -104,6 +168,44 @@ def _run(args):
     if len(result.stdout) > 1024 * 1024:
         raise ValueError
     return result.stdout.decode("utf-8", errors="replace")
+
+
+def _windows_system_dir():
+    buf = ctypes.create_unicode_buffer(1024)
+    if not 0 < ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf)) < len(buf):
+        raise OSError
+    return Path(buf.value)
+
+
+def _windows_events():
+    system = _windows_system_dir()
+    powershell = system / "WindowsPowerShell" / "v1.0"
+    result = subprocess.run(
+        [str(powershell / "powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_QUERY],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=5,
+        cwd=system, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        env={"SystemRoot": str(system.parent), "WINDIR": str(system.parent),
+             "PATH": str(system), "PSModulePath": str(powershell / "Modules")},
+    )
+    if len(result.stdout) > 256 * 1024:
+        raise ValueError
+    rows = json.loads(result.stdout.decode("utf-8-sig"))
+    if not isinstance(rows, list) or len(rows) > MAX_LINES:
+        raise ValueError
+    events = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError
+        identifier, level = row.get("id"), row.get("level")
+        provider, when = row.get("provider"), row.get("time")
+        if (type(identifier) is not int or not 0 <= identifier <= 65535
+                or type(level) is not int or level not in WINDOWS_LEVELS
+                or not isinstance(provider, str) or not isinstance(when, str)
+                or not when.endswith("Z") or _timestamp(when) != when):
+            raise ValueError
+        kind = WINDOWS_CATEGORIES.get(provider.casefold(), "未分类")
+        events.append({"时间": when, "级别": WINDOWS_LEVELS[level], "类型": kind, "事件 ID": identifier})
+    return sorted(events, key=lambda event: event["时间"])
 
 
 def _timestamp(value):
@@ -181,7 +283,7 @@ def _service(text):
 
 class SystemTools:
 
-    def __init__(self, source="demo", *, path=None, service="robot.service"):
+    def __init__(self, source="host", *, path=None, service=None):
         if source not in SOURCES:
             raise ValueError("未知日志来源。")
         self.source = source
@@ -190,20 +292,27 @@ class SystemTools:
         self._lock = Lock()
         self._events = None
         self._order = "原始记录顺序"
-        self._scope = "机器人模拟样例"
+        self._scope = "文件尾部"
+        self._failure = None
+        self._sampled = None
         self._status = None
 
     def _load(self):
         if self.source == "host":
-            self._scope = "所选服务最近可见记录"
-            raw = _run(["/usr/bin/journalctl", "--no-pager", "--quiet", f"--unit={self.service}",
+            if sys.platform == "win32":
+                self._scope = f"Windows System · 最近 24 小时可见的严重、错误和警告，最多 {MAX_LINES} 条"
+                self._order = "时间升序"
+                return _windows_events()
+            if self.service:
+                self._scope = f"所选服务最近可见记录，最多 {MAX_LINES} 条"
+                selection = [f"--unit={self.service}"]
+            else:
+                self._scope = f"最近 24 小时可见的警告及更高级别事件，最多 {MAX_LINES} 条"
+                selection = ["--since=-24h", "--priority=warning"]
+            raw = _run(["/usr/bin/journalctl", "--no-pager", "--quiet", *selection,
                         f"--lines={MAX_LINES}", "--output=json", "--output-fields=PRIORITY,MESSAGE"])
-        elif self.source == "healthy":
-            raw = HEALTHY
         else:
-            raw = _tail(DEMO if self.source == "demo" else self.path)
-            if self.source == "file" and Path(os.path.abspath(self.path)) != DEMO:
-                self._scope = "文件尾部"
+            raw = _tail(self.path)
         lines = [line for line in raw.splitlines() if line.strip()][-MAX_LINES:]
         events = [_event(line) for line in lines]
         stamps = [e["时间"] for e in events]
@@ -213,41 +322,72 @@ class SystemTools:
             self._order = "时间升序"
         return events
 
+    def _read_once(self):
+        self._sampled = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        if self.source == "host":
+            if self.service and sys.platform != "linux":
+                self._failure = "指定服务的日志仅支持 Linux systemd，未查询其他记录。"
+                return []
+            if sys.platform not in HOSTS:
+                self._failure = "当前系统暂不支持主机日志读取。"
+                return []
+        try:
+            return self._load()
+        except subprocess.TimeoutExpired:
+            self._failure = "读取系统日志超时，未获得结果。"
+        except PermissionError:
+            self._failure = "没有读取日志的权限。"
+        except subprocess.CalledProcessError as error:
+            if sys.platform == "win32" and error.returncode == 5:
+                self._failure = "没有读取 Windows System 通道的权限。"
+            else:
+                self._failure = "系统日志查询失败，请核对日志服务和读取权限。"
+        except (ValueError, OSError, TypeError, subprocess.SubprocessError, RecursionError):
+            self._failure = ("未获得日志。请核对本地文本日志及读取权限。" if self.source == "file"
+                             else "系统日志不可用或返回格式有误，未获得可靠读数。")
+        return []
+
     def _summary(self, errors_only):
         with self._lock:
             if self._events is None:
-                try:
-                    self._events = self._load()
-                except (ValueError, OSError, TypeError, subprocess.SubprocessError):
-                    self._events = []
+                self._events = self._read_once()
             events = self._events
-        data = {"来源": SOURCES[self.source]}
-        if not events:
-            data["错误"] = ("未获得服务日志。仅支持 Linux systemd，请核对服务、权限和日志可见性。"
-                          if self.source == "host" else "未获得日志。请核对本地文本日志及读取权限。")
+        data = {"来源": SOURCES[self.source], "采集时间": self._sampled}
+        if self._failure:
+            data["错误"] = self._failure
             return data
+        if not events:
+            data["状态"] = "当前范围内未检出可见记录，不能据此判断系统正常。"
+        elif len(events) == MAX_LINES:
+            data["状态"] = "已达采样上限，计数仅代表最近的样本。"
         data.update({"范围": self._scope,
                      "顺序": self._order, "记录数": len(events), "警告数": sum(e["级别"] == "警告" for e in events),
                      "错误数": sum(e["级别"] == "错误" for e in events),
                      "异常线索数": sum(e["级别"] == "异常线索" for e in events),
                      "未分类数": sum(e["类型"] == "未分类" for e in events)})
+        windows = self.source == "host" and sys.platform == "win32"
+        if windows:
+            data["严重数"] = sum(e["级别"] == "严重" for e in events)
         if not errors_only:
             data["事件"] = deepcopy(events[-12:])
-            data["说明"] = "列出最后 12 条以内。时间缺失保留未知，未分类数含普通记录。"
+            data["说明"] = ("按提供者类别汇总，列出最近 12 条以内的事件元数据，时间为 UTC。"
+                          if windows else "列出最后 12 条以内。时间缺失保留未知，未分类数含普通记录。")
             return data
         groups = {}
+        field = "事件 ID" if windows else "代码"
         for event in events:
             if event["级别"] == "其他":
                 continue
             kind = event["类型"]
             entry = groups.setdefault(kind, {"类型": kind, "次数": 0, "首次": event["时间"],
-                                             "代码": [], "建议": ADVICE[kind]})
+                                             field: [], "建议": ADVICE[kind]})
             entry["次数"] += 1
             entry["末次"] = event["时间"]
-            if event["代码"] and len(entry["代码"]) < 3 and event["代码"] not in entry["代码"]:
-                entry["代码"].append(event["代码"])
+            if event[field] is not None and len(entry[field]) < 3 and event[field] not in entry[field]:
+                entry[field].append(event[field])
         data["分类"] = list(groups.values())
-        data["说明"] = "按首次出现归类警告、错误和异常线索。顺序不证明因果，未分类数含普通记录。"
+        data["说明"] = ("按提供者类别归类，每类最多列出三个事件 ID，同一 ID 可能来自不同提供者。"
+                      if windows else "按首次出现归类警告、错误和异常线索。顺序不证明因果，未分类数含普通记录。")
         return data
 
     def get_system_logs(self):
@@ -259,18 +399,18 @@ class SystemTools:
     def get_service_status(self):
         with self._lock:
             if self._status is None:
-                if self.source == "host":
+                if self.source == "file":
+                    status = {"状态": "未知", "说明": "历史文件不能证明服务当前状态。"}
+                elif sys.platform != "linux":
+                    status = {"状态": "未知", "错误": "指定服务的状态检查仅支持 Linux systemd。"}
+                elif self.service is None:
+                    status = {"状态": "未知", "错误": "未指定目标服务。请使用 --service 指定服务名。"}
+                else:
                     try:
                         props = "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus"
                         status = _service(_run(["/usr/bin/systemctl", "--no-pager", "--no-ask-password",
                                                 "show", props, "--", self.service]))
                     except (ValueError, OSError, subprocess.SubprocessError):
                         status = {"状态": "未知", "错误": "未获得 Linux systemd 服务状态。"}
-                elif self.source == "file":
-                    status = {"状态": "未知", "说明": "历史文件不能证明服务当前状态。"}
-                elif self.source == "demo":
-                    status = {"状态": "失败", "最近结果": "exit-code", "退出码": 1}
-                else:
-                    status = {"状态": "运行中"}
                 self._status = {"来源": SOURCES[self.source], **status}
             return self._status.copy()

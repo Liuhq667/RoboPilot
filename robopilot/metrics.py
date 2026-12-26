@@ -6,7 +6,6 @@ import re
 from statistics import fmean
 
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 MAX_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 50000
 LOSSES = ("box", "cls", "dfl", "obj")
@@ -201,16 +200,16 @@ def _analyze(raw, source, kind):
 
 
 def inspect_metrics(path=None, *, kind="auto"):
-    source = "训练曲线模拟样例" if path is None else "本地训练曲线"
+    if path is None:
+        return {"来源": "未配置", "错误": "未指定 --metrics，检测不到训练曲线数据。"}
+    source = "本地训练曲线"
     try:
         if kind not in ("auto", "ppo", "yolo"):
             raise ValueError
-        file = Path(path) if path is not None else EXAMPLES / ("yolo.csv" if kind == "yolo" else "ppo.csv")
+        file = Path(path)
         if (file.suffix.lower() != ".csv" or str(file).startswith(("\\\\", "//"))
                 or file.is_symlink() or not file.is_file()):
             raise ValueError
-        if file.resolve() in (EXAMPLES / "yolo.csv", EXAMPLES / "ppo.csv"):
-            source = "训练曲线模拟样例"
         with file.open("rb") as stream:
             raw = stream.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:

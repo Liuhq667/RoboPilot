@@ -8,13 +8,13 @@ import unittest
 from unittest.mock import patch
 
 from robopilot import mcp_bridge as bridge
-from robopilot.mcp_demo import HEALTH
+from tests.fixtures.mcp_demo import HEALTH
 from robopilot.privacy import safe_text
 from robopilot.tools import run, validate
 from robopilot.transport import ChatError
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "mcp.json"
+EXAMPLE = Path(__file__).parent / "fixtures" / "mcp.json"
 ALIAS = "mcp_demo_health"
 
 

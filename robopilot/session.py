@@ -1,5 +1,4 @@
 from contextlib import suppress
-from dataclasses import replace
 from functools import partial
 import json
 import re
@@ -15,17 +14,16 @@ from .profiles import model_choices, model_status
 from .privacy import safe_text
 from .operations import CHECK_PROMPT, Sources
 from .robot import Robot, SOURCES
-from .tools import Tool, registry, run, sample_analytics
+from .tools import Tool, registry, run
 from .mcp_bridge import load_mcp_tools
 from . import planning
 
 
 HELP = """### 排查问题
 
-直接描述遇到的故障，或发送 `/check 机器人诊断` 做本地检查。用 `/sources` 核对数据来源。
+直接描述遇到的故障，或发送 `/check 系统日志` 做本地检查。用 `/sources` 核对数据来源。
 
-- 示例 `/demo`　体检 `/check`　日志 `/check 错误日志`
-- 切换模拟场景　正常 `/sample healthy`　故障 `/sample demo`
+- 提问示例 `/examples`　体检 `/check`　日志 `/check 错误日志`
 - 预览计划 `/plan 机器人失去平衡`　查看上次计划 `/plan`
 - 查看“执行记录”或输入 `/trace`，用 `/evidence` 核对读数
 - 训练与迁移　`/check PPO 训练曲线`　`/check Sim2Real 检查`
@@ -65,7 +63,7 @@ EXAMPLES = """### 复制一条问题试试
 - 只看我的显卡和显存
 - 全面检查本机电脑配置，评估是否适合训练 YOLO。
 
-离线模式按关键词演示。开启 --live 后，由模型自主选择工具。"""
+离线模式按关键词检查已接入的数据。开启 --live 后，由模型自主选择工具。"""
 
 
 def numbered(text):
@@ -90,7 +88,7 @@ def _recent(turns):
 
 
 class Session:
-    def __init__(self, client=None, *, source="demo", path=None, training=None,
+    def __init__(self, client=None, *, source="off", path=None, training=None,
                  db=DEFAULT_DB, save_history=False, store=None, sources=None,
                  metrics=None, sim2real=None, mcp=None):
         self.client = client
@@ -249,16 +247,9 @@ class Session:
         if op in ("/settings", "/limits", "/usage", "/budget", "/price", "/thinking"):
             return self._settings_command(op, value)
         if op == "/sample":
-            if value not in ("demo", "healthy"):
-                raise ChatError("请输入 /sample demo 或 /sample healthy。")
-            if self.sources.can or not {self.source, self.sources.logs, self.sources.telemetry} <= {"demo", "healthy"}:
-                raise ChatError("当前使用自选数据源，保留原设置。可单独打开 RoboPilot.cmd 体验模拟场景。")
-            self.sources = replace(self.sources, logs=value, telemetry=value)
-            self.source = value
-            return f"关节、日志和遥测已切换至{self.sources.label}。用 /check 对比读数。主机和训练来源保持原状。"
+            return "已移除样例切换。使用 /sources 核对当前数据来源。"
         if op == "/sources":
-            examples = sample_analytics(self.source, self.sources, self.training, self.metrics, self.sim2real)
-            fallback = "合成样例" if examples else "未配置"
+            fallback = "未配置"
             return "\n".join("- " + s for s in [*self.sources.describe(),
                              "关节诊断　" + SOURCES[self.source],
                              "训练分析　" + ("本地摘要" if self.training else fallback),
@@ -285,7 +276,7 @@ class Session:
             return self._model_command(op, value)
         if op == "/help":
             return self.commands()
-        if op == "/demo":
+        if op == "/examples":
             return EXAMPLES
         if op == "/skills":
             return _list(knowledge.load_skills().items())
@@ -398,6 +389,13 @@ class Session:
             if not text:
                 return "本题未联网。用 /check 加问题进行本机检查。"
             trace("本地模式 · 本题不调用模型")
+        tools = planning.restrict(text, self._tools())
+        missing, stop = planning.missing_inputs(text, tools)
+        if stop:
+            self.last = {"rounds": 0, "calls": 0, "evidence": {}, "online": False,
+                         "checklist": planning.review(text, {}, tools), "answer": missing}
+            trace("未采集 · 缺少可用数据源，未调用模型或工具")
+            return missing
         online = self.client is not None and not local_check
         options = {}
         decide = offline.respond
@@ -414,7 +412,6 @@ class Session:
                 notes.extend(body for _, body in facts)
         history = [] if local_check else _recent(self.turns)
         try:
-            tools = planning.restrict(text, self._tools())
             if online and len(tools) > 1:
                 tools = dict(tools)
                 names = frozenset(tools)
@@ -428,7 +425,10 @@ class Session:
             if online and hasattr(self.client, "clear_reasoning"):
                 self.client.clear_reasoning()
         self._check_cancel()
-        answer = result["answer"]
+        answer = planning.check_observations(text, result) if online else result["answer"]
+        if missing:
+            answer += "\n\n" + missing
+        result["answer"] = answer
         if not self.safe(answer):
             raise ChatError("回答包含异常内容，未保存。")
         result["online"] = online

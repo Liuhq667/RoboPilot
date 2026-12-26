@@ -19,7 +19,7 @@ from .settings_panel import SettingsPanel
 
 
 SOURCES = {
-    "demo": "模拟故障", "healthy": "模拟正常", "file": "本地快照",
+    "off": "本机只读", "file": "本地快照",
     "ros2": "ROS 2 只读", "socketcan": "CAN 只读",
 }
 BLOCKED = "疑似密钥，内容已拦截。请勿在对话框输入密钥。"
@@ -216,7 +216,7 @@ class PilotApp(App):
             choices = (f"{connection} · {model}  /  {source}", f"{connection} · {model}", connection)
             mode.tooltip = f"请求 {model} · 接口返回 {client.reported_model or '未确认'} · {source}"
         else:
-            choices = ({"模拟故障": "故障样例", "模拟正常": "正常样例"}.get(source, source),)
+            choices = (source,)
             mode.tooltip = source
         limit = width - 44 - (12 if width >= 56 else 0) - (0 if home else 9)
         detail = next((item for item in choices if cell_len(item) <= limit), "")
@@ -226,7 +226,7 @@ class PilotApp(App):
         elif live:
             hint = "提问会将上下文和工具结果发送给所选模型。"
         else:
-            hint = "试着问我「机器人为什么突然失去平衡？」"
+            hint = "试着问我「最近的系统日志里有哪些错误？」"
         self.query_one("#hint", Static).update(hint)
         self.update_meter(width, height)
         if self.summary:
@@ -591,8 +591,10 @@ class PilotApp(App):
             await self.show_answer(text, label=heading)
             elapsed = monotonic() - self.started
             self.status("已完成" if self.steps else "")
-            if result:
+            if result and result["rounds"]:
                 self.summary = ("已完成" if online else "本地检查", result["rounds"], len(result["evidence"]), elapsed)
+            elif result and not result["rounds"]:
+                self.status("未采集 · 没有可用数据源")
             if self.operation == "/refresh-models":
                 self.catalog_notice()
         self.busy = False

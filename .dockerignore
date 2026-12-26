@@ -5,7 +5,6 @@
 !robopilot/__init__.py
 !robopilot/__main__.py
 !robopilot/chooser.py
-!robopilot/evaluation.py
 !robopilot/graph.py
 !robopilot/catalog.py
 !robopilot/model_picker.py
@@ -15,11 +14,6 @@
 !robopilot/metrics.py
 !robopilot/sim2real.py
 !robopilot/mcp_bridge.py
-!robopilot/mcp_demo.py
-!examples/mcp.json
-!examples/sim2real.json
-!examples/ppo.csv
-!examples/yolo.csv
 !robopilot/meter.py
 !robopilot/pricing.py
 !robopilot/openai_responses.py
@@ -41,14 +35,9 @@
 !robopilot/serial_capture.py
 !knowledge/operations.md
 !skills/operations.md
-!examples/telemetry.json
-!examples/robot-demo.log
 !knowledge/robot.md
 !knowledge/yolo.md
 !knowledge/locomotion.md
 !skills/robot.md
 !skills/yolo.md
 !skills/locomotion.md
-!examples/robot.json
-!examples/training.json
-!examples/training_comparison.json

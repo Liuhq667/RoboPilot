@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 from robopilot.transport import ChatError, ENDPOINTS
 from robopilot.__main__ import main, parse
-from robopilot.evaluation import evaluate
+from tests.evaluation import evaluate
+from tests.support import FIXTURES, fixture_session
 from robopilot.providers import Client, PROVIDERS, manage_key, resolve, _vault
 from robopilot.session import Session
 from tests.test_graph import call, message, STOP
@@ -25,7 +26,7 @@ class SessionTests(unittest.TestCase):
         self.http = self.enterContext(patch("robopilot.transport.http.client.HTTPSConnection"))
 
     def session(self, client=None, **options):
-        s = Session(client, db=self.db, **options)
+        s = fixture_session(client, db=self.db, **options)
         self.addCleanup(s.close)
         return s
 
@@ -77,7 +78,7 @@ class SessionTests(unittest.TestCase):
             for msg, reason in [(message(call("diagnose_robot")), "tool_calls"), (STOP, "stop")]
         ]
         answer = s.ask("机器人诊断")
-        self.assertIn("模拟故障", answer)
+        self.assertIn("本地快照", answer)
         reqs = self.http.return_value.request.call_args_list
         self.assertEqual(len(reqs), 2)
         first, second = [json.loads(req.kwargs["body"]) for req in reqs]
@@ -92,7 +93,7 @@ class SessionTests(unittest.TestCase):
         s.ask("先问")
         self.client.send.side_effect = [message(call("read_robot_status")), ChatError("断网")]
         with self.assertRaises(ChatError):
-            s.ask("后问")
+            s.ask("后问，请检查机器人状态")
         self.assertEqual(s.turns, [("先问", "综合判断。")])
         self.assertEqual(s.memory.resume(1), s.turns)
         self.assertIsNone(s.last)
@@ -109,7 +110,7 @@ class SessionTests(unittest.TestCase):
 
     def test_local_commands_never_call_model(self):
         s = self.session(self.client)
-        for op in ("/help", "/demo", "/tools", "/skills", "/skill robot", "/search ROS2 关节",
+        for op in ("/help", "/sources", "/tools", "/skills", "/skill robot", "/search ROS2 关节",
                    "/history", "/memory", "/trace", "/evidence", "/new", "/clear", "/bad"):
             self.assertTrue(s.ask(op))
         self.client.send.assert_not_called()
@@ -119,7 +120,7 @@ class SessionTests(unittest.TestCase):
         s = self.session(self.client)
         help_text = s.ask("/help")
         self.assertNotRegex(help_text, r"(?<!/forget )\bF[1-9]\b|Esc|Ctrl\+")
-        self.assertIn("/check 机器人诊断", help_text)
+        self.assertIn("/check", help_text)
         self.assertIn("8/10", s.ask("/check 机器人诊断"))
         self.assertIn("diagnose_robot", s.ask("/trace"))
         self.assertEqual(s.turns, [])
@@ -127,10 +128,22 @@ class SessionTests(unittest.TestCase):
 
     def test_offline_evaluation_and_actual_yolo_flow(self):
         lines = []
-        self.assertTrue(evaluate(lines.append), lines)
+        with patch("robopilot.system_tools._windows_events", side_effect=AssertionError) as windows, \
+                patch("robopilot.system_tools._run", side_effect=AssertionError) as journal, \
+                patch("robopilot.ros_read.sample", side_effect=AssertionError) as ros, \
+                patch("robopilot.telemetry._host_serial", side_effect=AssertionError) as serial:
+            self.assertTrue(evaluate(lines.append), lines)
+            for reader in (windows, journal, ros, serial):
+                reader.assert_not_called()
+        self.assertIn("测试文件", lines[0])
         self.assertIn("验收 23/23", lines[-2])
         s = self.session()
-        with patch.dict("robopilot.pc_tools.TOOLS", {"get_gpu_info": (lambda: {"显存": "测试读数"}, "评估")}):
+        with patch.dict("robopilot.pc_tools.TOOLS", {
+                "get_gpu_info": (lambda: {"显存": "测试读数"}, "评估"),
+                "get_cpu_info": (lambda: {"处理器": "测试"}, "处理器"),
+                "get_python_env": (lambda: {"当前环境包版本": {"torch": "测试"}}, "环境"),
+                "get_disk_info": (lambda: {"磁盘": "测试"}, "磁盘"),
+                "get_memory_info": (lambda: {"内存": "测试"}, "内存")}):
             self.assertIn("测试读数", s.ask("全面检查我的电脑，想训练 YOLO"))
             self.assertEqual(s.last["rounds"], 3)
         self.http.assert_not_called()
@@ -143,6 +156,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(data.splitlines()), 1)
         report = json.loads(data)
         self.assertEqual((report["schema_version"], report["mode"]), (1, "offline"))
+        self.assertEqual(report["data_source"], "test_fixtures")
         self.assertEqual(report["passed"], report["total"])
         self.assertEqual(len(report["cases"]), report["total"])
         elapsed = sorted(c["elapsed_ms"] for c in report["cases"])
@@ -164,9 +178,9 @@ class SessionTests(unittest.TestCase):
                 raise ChatError("private-details")
             answer = original(session, question)
             if question == "机器人诊断":
-                if session.source == "demo":
+                if session.path == FIXTURES / "robot.json":
                     session.last["calls"] += 1
-                elif session.source == "healthy":
+                elif session.path == FIXTURES / "robot-healthy.json":
                     session.last["evidence"][("diagnose_robot", "{}")]["状态"] = "发现异常"
             return answer
 
@@ -288,9 +302,11 @@ class ProviderTests(unittest.TestCase):
 
     def test_cli_does_not_accept_abbreviations_or_key_as_argument(self):
         for args in [["--l"], ["--k", "delete"], ["--sa"], ["--key", "fake-credential"],
-                     ["--robot", "file"], ["--live", "--eval"], ["--snapshot", "a.json"]]:
+                     ["--robot", "file"], ["--live", "--eval"], ["--robot", "ros2", "--snapshot", "a.json"]]:
             with self.subTest(args=args), self.assertRaises(ChatError) as error:
                 parse(args)
             self.assertNotIn("fake-credential", str(error.exception))
         self.assertFalse(parse([]).live)
         self.assertFalse(parse([]).save_history)
+        opts = parse(["--snapshot", "a.json"])
+        self.assertEqual((opts.robot, opts.sources.logs, opts.sources.telemetry), ("file", "off", "off"))

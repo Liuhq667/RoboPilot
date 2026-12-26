@@ -6,7 +6,8 @@ __pycache__/
 *.key
 *.pem
 *.log
-!examples/robot-demo.log
+!tests/fixtures/robot-demo.log
+!tests/fixtures/healthy.log
 secrets/
 .robopilot/
 *.sqlite*

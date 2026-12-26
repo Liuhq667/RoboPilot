@@ -4,14 +4,14 @@
 
 首次解压或克隆项目时，请先按[快速开始](../README.md#快速开始)创建虚拟环境、安装依赖。
 
-双击 [RoboPilot.cmd](../RoboPilot.cmd)，输入 `机器人诊断`，点“发送”。看到“模拟故障”和左臂 3、4 未应答后，打开“执行记录”核对本次调用的工具。点“新对话”，发送 `检查训练摘要` 可查看双足轮腿训练示例。输入 `/exit` 退出。
+双击 [RoboPilot.cmd](../RoboPilot.cmd)，输入 `/sources` 核对数据源，然后发送 `检查 Windows 系统日志`。打开“执行记录”查看调用的工具，输入 `/evidence` 核对返回的摘要。只列出有权限读取的系统事件。没有连接机器人时，询问电机状态应提示缺少反馈。输入 `/exit` 退出。
 
 | 入口 | 行为 |
 | --- | --- |
 | [RoboPilot-Online.cmd](../RoboPilot-Online.cmd) | 直接进入聊天，添加 API、选择模型或管理已有连接 |
-| [RoboPilot.cmd](../RoboPilot.cmd) | 启动离线规则演示，不需要 API Key。即使已经配置密钥，也不会自动切换到在线模型 |
+| [RoboPilot.cmd](../RoboPilot.cmd) | 使用本地规则诊断，不需要 API Key。即使已经配置密钥，也不会自动切换到在线模型 |
 
-启动脚本均调用项目内的 `.venv\Scripts\python.exe`，不自动安装依赖。
+两个启动脚本把本次进程的临时目录设为项目内的 `.robopilot/tmp/`，不修改系统环境变量。脚本均调用项目内的 `.venv\Scripts\python.exe`，不自动安装依赖。
 
 ### 添加、切换和删除 API
 
@@ -35,7 +35,9 @@ Windows 打开[在线入口](../RoboPilot-Online.cmd)直接进入[聊天首页](
 
 部分服务无法列出全部模型。程序按 [DeepSeek](https://api-docs.deepseek.com/zh-cn/api/list-models/)、[OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list) 等兼容格式读取清单，千问北京兼容路径不存在时会尝试同主机[百炼目录](https://help.aliyun.com/zh/model-studio/list-models)。清单限制读取页数并过滤明显不适用的模型。查询失败时可使用内置或手填候选。列出模型不代表账号一定有权限、余额或所需的工具调用能力。不同模型的费用以对应服务商为准。
 
-**本机存储。** 连接名称、服务地址、默认模型和模型清单存放于 `%LOCALAPPDATA%\RoboPilot\connections.sqlite3`。API Key 单独保存在当前用户的 Windows 凭据管理器，使用 [CRED_PERSIST_LOCAL_MACHINE](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。换电脑或 Windows 用户后需重新添加。复制项目或源码包不会带上密钥。请使用个人 Windows 账号打开在线入口。Linux 可用环境变量或隐藏输入。
+**本机存储**　连接名称、服务地址、默认模型和模型清单保存在程序根目录下的 `.robopilot/connections.sqlite3`。项目在 `D:\agent` 时，连接库位于 `D:\agent\.robopilot\connections.sqlite3`。首次访问连接且目标文件不存在时，程序会尝试从旧的 `%LOCALAPPDATA%\RoboPilot\connections.sqlite3` 只读复制记录。原文件保留，不复制凭据。请勿把 `.robopilot` 目录提交到仓库。
+
+API Key 单独保存在当前用户的 Windows 凭据管理器，使用 [CRED_PERSIST_LOCAL_MACHINE](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。凭据存储由操作系统管理。换电脑或 Windows 用户后需重新添加。复制项目或源码包不会带上密钥。请使用个人 Windows 账号打开在线入口。Linux 可用环境变量或隐藏输入。
 
 在线请求会把问题、近期对话、当前连接的固定偏好、最多三条匹配的分类记忆、技能摘要和所选工具结果发送给服务商。离线和不同已保存连接的记忆彼此分开。默认保留 `/remember` 显式写入的记录、设置和用量。使用 `--save-history` 可额外归档对话。`--stateless` 使用独立的内存数据库，无法读取持久月预算，退出即丢失本次用量。该参数不清除单独管理的连接及凭据。项目数据库位于 `.robopilot/memory.sqlite3`，请把它视为私人文件。`/check` 不调用云端，也不会自动进入后续提问。
 
@@ -54,9 +56,12 @@ Windows 打开[在线入口](../RoboPilot-Online.cmd)直接进入[聊天首页](
 
 ## 在另一台 Windows 电脑复现
 
-复制项目源文件和公开示例，排除 `.venv`、`.robopilot`、`.env` 和私人资料。在新副本的项目根目录打开 PowerShell。以下操作要求已安装 64 位 Python 3.14 和 Windows Python 启动器。安装依赖时需要访问软件包源。
+复制项目源码和依赖清单，排除 `.venv`、`.robopilot`、`.env` 和私人资料。在新副本的项目根目录打开 PowerShell。最后两条命令用于开发测试，需要完整的 `tests` 目录。以下操作要求已安装 64 位 Python 3.14 和 Windows Python 启动器。安装依赖时需要访问软件包源。
 
 ```powershell
+New-Item -ItemType Directory -Force .\.robopilot\tmp | Out-Null
+$env:TEMP = $env:TMP = $env:TMPDIR = (Resolve-Path .\.robopilot\tmp).Path
+$env:PIP_CACHE_DIR = Join-Path $PWD '.robopilot\pip-cache'
 py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements-windows.lock
 .\.venv\Scripts\python.exe -m pip check
@@ -68,28 +73,31 @@ py -3.14 -m venv .venv
 
 ## 无交互验证
 
-以下命令适合检查单次任务，均使用离线模式和公开样例，不连接机器人、不训练模型。程序读取训练统计量，检查异常迹象。
+这些命令使用本地工具，不请求在线模型。
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --ask '机器人诊断'
-.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --robot file --snapshot examples/robot.json --ask '机器人诊断'
-.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --training examples/training.json --ask '双足轮腿训练运维'
+.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --ask '/sources'
+.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --ask '/check'
+.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --ask '/check 检查系统日志和错误'
+.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --ask '/check 检查电机'
 ```
 
-`--eval` 用于重复检查离线流程。它的通过率和耗时仅对应内置任务与当前机器环境，不能外推为在线模型的准确率、网络延迟或真机可靠性。机器人接入范围和数据约定见 [机器人状态与诊断](ROBOT.md)。
+`/check` 单独使用时只检查 CPU、内存、温度和错误日志。指定 `--log-file`、`--telemetry-file`、`--training` 等数据来源后，只对已选来源进行相应分析。额外使用主机日志或串口时分别显式指定 `--logs host`、`--telemetry host`。`--logs off` 和 `--telemetry off` 可关闭相应来源。详情见[系统日志](SYSTEM.md)、[机器人状态](ROBOT.md)、[遥测数据](TELEMETRY.md)和[训练摘要](LOCOMOTION.md)。
+
+`--eval` 只供源码仓库内的离线回归测试，测试资料和正式输入隔离。测试通过率和耗时不能代表在线模型的准确率、网络延迟或实机可靠性。命令行会拒绝把项目的测试目录用作正常输入。
 
 ## Docker 部署
 
-[Dockerfile](../Dockerfile) 使用 [官方 Python 3.14 slim 镜像](https://hub.docker.com/_/python) 和非 root 运行用户。Linux x86-64 的 [FAISS](https://pypi.org/project/faiss-cpu/1.16.1/#files) 与 [NumPy](https://pypi.org/project/numpy/2.5.5/#files) 有适配的二进制包。构建需要联网获取镜像、系统库和 Python 包。构建时会检查依赖、导入关键模块并运行机器人诊断和运维体检。
+[Dockerfile](../Dockerfile) 使用 [官方 Python 3.14 slim 镜像](https://hub.docker.com/_/python) 和非 root 运行用户。Linux x86-64 的 [FAISS](https://pypi.org/project/faiss-cpu/1.16.1/#files) 与 [NumPy](https://pypi.org/project/numpy/2.5.5/#files) 有适配的二进制包。构建需要联网获取镜像、系统库和 Python 包。构建时检查依赖、导入关键模块并验证数据源与帮助命令。
 
-先检查 [构建上下文白名单](../.dockerignore)。其中包括运行代码、内置知识和技能、六个示例 JSON、两份 CSV 和合成日志。请保留示例文件的合成数据，不要直接用私人数据覆盖。新资料默认不会打入镜像。如需公开新增资料，应同步调整 [Docker 构建上下文](https://docs.docker.com/build/concepts/context/#dockerignore-files) 和 Dockerfile 的 `COPY` 清单。
+[构建上下文白名单](../.dockerignore)只收录运行代码、依赖清单、内置知识和技能。测试集、测试数据、私人文件均不打入镜像。新增生产模块时，请同步更新 [Docker 构建上下文](https://docs.docker.com/build/concepts/context/#dockerignore-files) 和 Dockerfile 的 `COPY` 清单。
 
-在已安装 Docker 且使用 Linux 容器的环境中，从项目根目录运行以下命令。构建后，离线示例可使用 `--network none` 禁用容器外部联网。
+在已安装 Docker 且使用 Linux 容器的环境中，从项目根目录运行以下命令。构建后可用 `--network none` 禁用外部联网。
 
 ```powershell
 docker build -t robopilot:local .
-docker run --rm --network none robopilot:local --stateless --ask '机器人诊断'
-docker run --rm --network none robopilot:local --eval
+docker run --rm --network none robopilot:local --stateless --ask '/sources'
+docker run --rm --network none robopilot:local --stateless --ask '检查磁盘剩余空间'
 docker run --rm -it --network none robopilot:local --stateless
 ```
 

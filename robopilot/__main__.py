@@ -1,6 +1,7 @@
 import argparse
 import sqlite3
 import sys
+from pathlib import Path
 
 from .transport import ChatError
 from .providers import PROVIDERS, manage_key, resolve
@@ -16,7 +17,7 @@ def parse(args=None):
     from .operations import Sources
     from .telemetry import TOPICS
     parser = Parser(prog="python -m robopilot", allow_abbrev=False,
-                    description="RoboPilot · 默认离线，默认模拟机器人")
+                    description="RoboPilot · 只读本机诊断，按需接入真实数据源")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--eval", action="store_true", help="只运行离线评估")
     mode.add_argument("--key", choices=["set", "delete"], help="管理 Windows 专用凭据，密钥用隐藏输入")
@@ -33,16 +34,16 @@ def parse(args=None):
     settings.add_argument("--thinking", action=argparse.BooleanOptionalAction, help="开启或关闭当前模型深度思考")
     settings.add_argument("--budget", help="本机当前连接的每月预算，0 不设限")
     settings.add_argument("--price", nargs=2, metavar=("INPUT", "OUTPUT"), help="每百万输入、输出 Token 的价格")
-    parser.add_argument("--robot", choices=list(SOURCES), help="关节诊断数据源，默认使用模拟示例")
+    parser.add_argument("--robot", choices=list(SOURCES), help="关节数据源，默认不接入")
     parser.add_argument("--snapshot", help="--robot file 的本地机器人 JSON 快照")
-    parser.add_argument("--training", help="本地训练摘要 JSON，默认内置模拟案例")
+    parser.add_argument("--training", help="本地训练摘要 JSON")
     parser.add_argument("--metrics", help="只读 YOLO results.csv 或 PPO progress.csv")
     parser.add_argument("--sim2real", help="只读仿真和实机对照 JSON")
     parser.add_argument("--mcp", help="显式启用可信的本地 MCP 工具配置 JSON")
-    parser.add_argument("--logs", choices=("demo", "healthy", "host", "file"), help="系统日志来源")
+    parser.add_argument("--logs", choices=("off", "host", "file"), help="系统日志来源")
     parser.add_argument("--log-file", help="本地日志文件，不将文件路径发给模型")
-    parser.add_argument("--service", help="Linux 日志与服务检查目标，默认 robot.service")
-    parser.add_argument("--telemetry", choices=("demo", "healthy", "host", "file", "ros2"),
+    parser.add_argument("--service", help="仅 Linux，限定 systemd 服务")
+    parser.add_argument("--telemetry", choices=("off", "host", "file", "ros2"),
                         help="串口、电机和传感器观测来源")
     parser.add_argument("--telemetry-file", help="遥测快照 JSON")
     parser.add_argument("--topic", choices=TOPICS, help="频率检查的话题")
@@ -73,19 +74,31 @@ def parse(args=None):
         raise ChatError("自定义设置不能与凭据管理或离线评测同时使用。")
     if not opts.live and (opts.thinking is not None or opts.budget is not None or opts.price):
         raise ChatError("思考、价格和预算选项需要先用 --live 选择一个 API。")
-    logs = opts.logs or ("file" if opts.log_file else "host" if opts.service else None)
-    telemetry = opts.telemetry or ("file" if opts.telemetry_file else None)
-    real = opts.can or opts.metrics or opts.sim2real or opts.robot not in (None, "demo", "healthy") or any(
-        source in ("file", "host", "ros2") for source in (logs, telemetry))
-    fallback = "off" if real else logs or telemetry or opts.robot or "demo"
-    opts.robot = opts.robot or fallback
+    test_root = Path(__file__).resolve().parents[1] / "tests"
+    for path in (opts.snapshot, opts.training, opts.log_file, opts.telemetry_file, opts.metrics,
+                 opts.sim2real, opts.mcp):
+        if not path:
+            continue
+        try:
+            if str(path).startswith(("//", chr(92) * 2)) or Path(path).resolve().is_relative_to(test_root):
+                raise ChatError("请指定本机真实数据文件。测试目录只供单元测试和 --eval 使用。")
+        except (OSError, ValueError, RuntimeError):
+            raise ChatError("无法确认本地数据文件的位置。") from None
+    isolated = any((opts.robot, opts.snapshot, opts.training, opts.logs, opts.log_file, opts.service,
+                    opts.telemetry, opts.telemetry_file, opts.can, opts.metrics, opts.sim2real, opts.mcp))
+    fallback = "off" if isolated else "host"
+    opts.robot = opts.robot or ("file" if opts.snapshot else "off")
+    logs = opts.logs or ("file" if opts.log_file else "host" if opts.service else fallback)
+    telemetry = opts.telemetry or ("file" if opts.telemetry_file else
+                                    "ros2" if opts.robot == "ros2" else fallback)
     if opts.service is not None and logs != "host":
         raise ChatError("--service 仅用于 --logs host。")
+    if opts.service and sys.platform != "linux":
+        raise ChatError("--service 仅支持 Linux systemd。Windows 默认读取 System 系统事件。")
     try:
-        opts.sources = Sources(logs=logs or fallback, log_file=opts.log_file,
-                               service=opts.service or "robot.service",
-                               telemetry=telemetry or ("ros2" if opts.robot == "ros2" else fallback),
-                               telemetry_file=opts.telemetry_file, topic=opts.topic, can=opts.can)
+        opts.sources = Sources(logs=logs, log_file=opts.log_file, service=opts.service,
+                               telemetry=telemetry, telemetry_file=opts.telemetry_file,
+                               topic=opts.topic, can=opts.can)
     except ValueError as error:
         raise ChatError(str(error)) from None
     if (opts.robot == "file") != bool(opts.snapshot):
@@ -110,7 +123,10 @@ def main(args=None):
         print(manage_key(opts.provider, opts.key))
         return 0
     if opts.eval:
-        from .evaluation import evaluate
+        evaluator = Path(__file__).resolve().parents[1] / "tests" / "evaluation.py"
+        if not evaluator.is_file():
+            raise ChatError("当前部署未包含测试集，请在完整源码目录中运行 --eval。")
+        from tests.evaluation import evaluate
         return 0 if evaluate(json_output=opts.json) else 1
 
     from .profiles import ProfileStore

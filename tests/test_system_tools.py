@@ -10,6 +10,8 @@ from robopilot import pc_tools as pc
 from robopilot import system_tools as system
 from robopilot.system_tools import SystemTools
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
 
 class LinuxHardware(unittest.TestCase):
     def setUp(self):
@@ -59,11 +61,11 @@ class SystemReports(unittest.TestCase):
     def setUp(self):
         self.run = self.enterContext(patch.object(system.subprocess, "run"))
 
-    def test_demo_order_counts_and_cache(self):
-        system_tools = SystemTools()
+    def test_file_order_counts_and_cache(self):
+        system_tools = SystemTools("file", path=FIXTURES / "robot-demo.log")
         logs = system_tools.get_system_logs()
-        self.assertEqual(logs["来源"], "模拟故障")
-        self.assertEqual(system_tools.service, "robot.service")
+        self.assertEqual(logs["来源"], "本地日志文件")
+        self.assertIsNone(system_tools.service)
         self.assertEqual((logs["记录数"], logs["警告数"], logs["错误数"]), (8, 2, 4))
         self.assertEqual(logs["顺序"], "时间升序")
         logs["事件"].clear()
@@ -74,18 +76,16 @@ class SystemReports(unittest.TestCase):
         self.assertEqual([g["次数"] for g in groups], [2, 2, 1, 1])
         self.assertEqual(groups[1]["代码"], ["ETIMEDOUT"])
         self.assertLess(groups[1]["首次"], groups[1]["末次"])
-        self.assertEqual(system_tools.get_service_status()["状态"], "失败")
+        self.assertEqual(system_tools.get_service_status()["状态"], "未知")
         self.run.assert_not_called()
 
-    def test_healthy_and_file_never_claim_live_service(self):
-        healthy = SystemTools("healthy")
-        self.assertEqual(healthy.get_system_logs()["来源"], "模拟正常")
+    def test_no_builtin_sample_source(self):
+        for source in ("demo", "healthy"):
+            with self.assertRaises(ValueError):
+                SystemTools(source)
+        healthy = SystemTools("file", path=FIXTURES / "healthy.log")
         self.assertEqual(healthy.get_error_logs()["分类"], [])
-        self.assertEqual(healthy.get_service_status()["状态"], "运行中")
-        file = SystemTools("file", path=system.DEMO)
-        self.assertEqual(file.get_system_logs()["来源"], "本地日志文件")
-        self.assertIn("模拟", file.get_system_logs()["范围"])
-        self.assertEqual(file.get_service_status()["状态"], "未知")
+        self.assertEqual(healthy.get_service_status()["状态"], "未知")
         self.run.assert_not_called()
 
     def test_tail_and_redaction_on_untrusted_file(self):
@@ -157,12 +157,114 @@ class SystemReports(unittest.TestCase):
     @patch.object(system.sys, "platform", "linux")
     def test_timeouts_and_missing_journal_have_no_demo_fallback(self):
         self.run.side_effect = [subprocess.TimeoutExpired("sensitive", 4), OSError("private-path")]
-        reader = SystemTools("host")
+        reader = SystemTools("host", service="test.service")
         self.assertIn("错误", reader.get_system_logs())
         self.assertNotIn("sensitive", str(reader.get_error_logs()))
         self.assertEqual(reader.get_service_status()["状态"], "未知")
         self.assertNotIn("private-path", str(reader.get_service_status()))
         self.assertEqual(self.run.call_count, 2)
+
+    @patch.object(system.sys, "platform", "linux")
+    def test_default_journal_is_bounded_and_never_probes_an_assumed_service(self):
+        self.run.return_value = SimpleNamespace(stdout=b"")
+        reader = SystemTools()
+        report = reader.get_error_logs()
+        self.assertEqual(report["记录数"], 0)
+        self.assertNotIn("错误", report)
+        self.assertIn("可见", report["状态"])
+        self.assertIn("未指定", str(reader.get_service_status()))
+        self.assertEqual(self.run.call_count, 1)
+        command = self.run.call_args.args[0]
+        self.assertEqual(command[0], "/usr/bin/journalctl")
+        self.assertIn("--since=-24h", command)
+        self.assertIn("--priority=warning", command)
+        self.assertNotIn("--unit", str(command))
+        self.assertNotIn("robot.service", str(command))
+
+    @patch.object(system.sys, "platform", "win32")
+    def test_windows_system_channel_and_metadata_only(self):
+        rows = [
+            dict(id=41, level=3, provider="secret-host", time="2026-01-10T10:00:05Z",
+                 message="secret-password", path="C:/Users/secret-user", ip="10.1.2.3"),
+            dict(id=7000, level=2, provider="Service Control Manager", time="2026-01-10T09:00:05Z"),
+            dict(id=41, level=1, provider="Microsoft-Windows-Kernel-Power", time="2026-01-10T08:00:05Z"),
+        ]
+        self.run.return_value = SimpleNamespace(stdout=json.dumps(rows).encode())
+        with patch.object(system, "_windows_system_dir", return_value=Path("System32")):
+            reader = SystemTools()
+            report = reader.get_system_logs()
+            errors = reader.get_error_logs()
+            self.assertEqual(reader.get_service_status()["状态"], "未知")
+        self.assertEqual(self.run.call_count, 1)
+        command = self.run.call_args.args[0]
+        self.assertTrue(str(command[0]).endswith("powershell.exe"))
+        self.assertIn("-NoProfile", command)
+        self.assertIn("-NonInteractive", command)
+        self.assertIn("Get-WinEvent", command[-1])
+        self.assertIn("System", command[-1])
+        self.assertIn("AddHours(-24)", command[-1])
+        self.assertIn("-MaxEvents 120", command[-1])
+        self.assertNotIn("Security", command[-1])
+        self.assertNotIn(".Message", command[-1])
+        self.assertLessEqual(self.run.call_args.kwargs["timeout"], 5)
+        self.assertFalse(self.run.call_args.kwargs.get("shell"))
+        self.assertEqual([report[key] for key in ("记录数", "严重数", "错误数", "警告数")], [3, 1, 1, 1])
+        self.assertEqual(report["事件"][0]["级别"], "严重")
+        self.assertEqual(report["事件"][0]["事件 ID"], 41)
+        self.assertEqual(report["事件"][2]["类型"], "未分类")
+        self.assertNotEqual(report["事件"][0]["类型"], "未分类")
+        self.assertEqual(errors["分类"][0]["事件 ID"], [41])
+        self.assertIn("System", report["范围"])
+        for forbidden in ("secret", "10.1.2.3", "C:/Users", "Service Control Manager"):
+            self.assertNotIn(forbidden, str([report, errors]))
+
+    @patch.object(system.sys, "platform", "win32")
+    def test_windows_empty_window_is_not_access_failure(self):
+        self.run.return_value = SimpleNamespace(stdout=b"[]")
+        with patch.object(system, "_windows_system_dir", return_value=Path("System32")):
+            report = SystemTools().get_error_logs()
+        self.assertNotIn("错误", report)
+        self.assertIn("可见", report["状态"])
+        self.assertEqual(report["记录数"], 0)
+        self.assertEqual(report["分类"], [])
+
+    @patch.object(system.sys, "platform", "win32")
+    def test_windows_marks_sample_limit_and_classifies_only_known_providers(self):
+        rows = [dict(id=10016, level=3, provider="Microsoft-Windows-DistributedCOM",
+                     time="2026-01-10T10:00:05Z") for _ in range(120)]
+        rows[-1]["provider"] = "private-Microsoft-Windows-DistributedCOM"
+        self.run.return_value = SimpleNamespace(stdout=json.dumps(rows).encode())
+        with patch.object(system, "_windows_system_dir", return_value=Path("System32")):
+            report = SystemTools().get_error_logs()
+        self.assertIn("上限", report["状态"])
+        self.assertEqual(report["未分类数"], 1)
+        self.assertEqual(report["分类"][0]["次数"], 119)
+        self.assertEqual(report["分类"][0]["事件 ID"], [10016])
+        self.assertNotIn("private", str(report))
+
+    @patch.object(system.sys, "platform", "win32")
+    def test_windows_timeout_rejection_and_invalid_records_never_claim_no_events(self):
+        invalid = dict(id="secret", level=2, provider="disk", time="2026-01-10T10:00:05Z")
+        self.run.side_effect = [
+            subprocess.TimeoutExpired("secret", 5),
+            subprocess.CalledProcessError(5, "secret"), PermissionError("secret"),
+            SimpleNamespace(stdout=b"secret"), SimpleNamespace(stdout=json.dumps([invalid]).encode()),
+        ]
+        with patch.object(system, "_windows_system_dir", return_value=Path("System32")):
+            for _ in range(5):
+                reader = SystemTools()
+                for report in (reader.get_system_logs(), reader.get_error_logs()):
+                    self.assertIn("错误", report)
+                    self.assertNotIn("记录数", report)
+                    self.assertNotIn("secret", str(report))
+        self.assertEqual(self.run.call_count, 5)
+
+    @patch.object(system.sys, "platform", "win32")
+    def test_linux_only_unit_never_silently_expands_to_windows_host(self):
+        reader = SystemTools("host", service="test.service")
+        self.assertIn("Linux", reader.get_system_logs()["错误"])
+        self.assertIn("Linux", reader.get_service_status()["错误"])
+        self.run.assert_not_called()
 
     def test_bounded_text_and_unknown_error_counts(self):
         raw = "\n".join(f"2026-01-10T09:00:01Z ERROR unknown-{n}" for n in range(250))

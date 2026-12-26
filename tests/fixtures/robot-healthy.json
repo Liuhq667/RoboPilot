@@ -1,0 +1,8 @@
+{
+  "canable": true,
+  "L1": true, "L2": true, "L3": true, "L4": true,
+  "R1": true, "R2": true, "R3": true, "R4": true,
+  "H1": true, "H2": true,
+  "configured_hand": "revo2",
+  "expected_hand": "revo2"
+}

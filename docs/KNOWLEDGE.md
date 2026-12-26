@@ -33,18 +33,18 @@ RAG 是检索增强生成。先根据问题查出相关原文，再把这些原�
 
 当前方案不下载向量模型，也不访问嵌入服务。检索结果依赖词面重合，遇到“手爪”和“末端执行器”这样的同义词时可能漏检。可在资料中补充现场常用的同义词，并用真实提问复查排序。
 
-## 用双足轮腿案例读懂一次检索
+## 用真实训练记录核对检索结果
 
-项目的[模拟训练摘要](../examples/training.json)中，“平均回报上升，跌倒率也上升”。下面四步展示助手怎样利用技能和知识库分析这个问题。具体调用次序由在线模型根据问题决定。
+按[训练摘要说明](LOCOMOTION.md)指定本次实验的 `--training` 文件。普通在线提问由所选模型决定是否请求工具。用 `/trace` 和 `/evidence` 核对工具结果与知识库建议的区别。
 
-1. `get_skill("locomotion")` 返回分析流程。先标明数据来源，再检查指标口径。
-2. `inspect_training_run()` 读取模拟数据。首末窗口各 100 个回合，平均回报从 32 增至 58。发生跌倒的回合从 5 个增至 16 个，跌倒率上升 11 个百分点。
-3. `search_knowledge("RL 奖励曲线与跌倒率")` 返回相关段落。它提示我们核对地形难度、奖励分项和回合长度。
-4. 报告可以指出两个指标同时升高，还需要在固定地形、评估时长和跌倒判据下，用同一批独立测试场景复核两个检查点。奖励设计和场景难度都是待验证假设。此过程不会启动训练或控制真机。
+1. `get_skill("locomotion")` 提供排查流程，先确认记录来源和指标定义。
+2. `inspect_training_run()` 从指定摘要读取首末窗口的回报、回合数和跌倒次数。缺失的数据应保留未知。
+3. `search_knowledge("RL 奖励曲线与跌倒率")` 可检索如何核对地形难度、奖励分项和回合长度。这些资料不提供本次实验的测量值。
+4. 观察到指标变化后，先固定地形、评估时长和跌倒判据，再用同一批独立场景复核两个检查点。助手不会启动训练或控制真机。
 
 如果研究的是模仿学习，先核对示教数据再解读损失。假设把同一段导航轨迹的奇数帧用于训练、偶数帧用于验证，相邻帧的观测往往很相似。验证损失很低也难以说明策略能完成一段新轨迹。先按完整回合划分集合，再切时间窗口，可以避免这类重叠。不同回合来自同一段原始录制时，还要按录制批次分组。
 
-再看这份模拟摘要的部署接口。策略需要 48 维观测，运行端提供 46 维。现有字段只说明数量相差 2，缺失的是哪一项还要核对输入清单。推理延迟 P99 为 13.2 ms，超过 10 ms 的策略周期，计算差值为 3.2 ms。这个差值不能用来推算准确的超时比例，也没有计入预处理和通信耗时。
+核对部署接口时，维数只能用于发现数量差异。定位缺失通道还需读取两端的输入清单。判断时延能否满足策略周期，要核对测量是否包含传感器采集、预处理和通信。仅有推理 P99 无法推算总链路的超时比例。
 
 ## 如何扩展
 
@@ -78,7 +78,7 @@ RAG 是检索增强生成。先根据问题查出相关原文，再把这些原�
 
 ## 核对来源与回归测试
 
-内置资料中的软件行为可对照 [Ultralytics 训练设置](https://docs.ultralytics.com/modes/train/#train-settings) 和 [PyTorch CUDA 可用性检查](https://docs.pytorch.org/docs/stable/generated/torch.cuda.is_available.html)。机器人消息字段参考 ROS 2 的 [DiagnosticArray](https://github.com/ros2/common_interfaces/blob/rolling/diagnostic_msgs/msg/DiagnosticArray.msg) 与 [DiagnosticStatus](https://github.com/ros2/common_interfaces/blob/rolling/diagnostic_msgs/msg/DiagnosticStatus.msg)。总线监听的局限可对照 [Linux SocketCAN 文档](https://docs.kernel.org/networking/can.html#local-loopback-of-sent-frames)。`robopilot/snapshot`、关节清单和演示中的末端型号属于本项目的接入约定。
+内置资料中的软件行为可对照 [Ultralytics 训练设置](https://docs.ultralytics.com/modes/train/#train-settings) 和 [PyTorch CUDA 可用性检查](https://docs.pytorch.org/docs/stable/generated/torch.cuda.is_available.html)。机器人消息字段参考 ROS 2 的 [DiagnosticArray](https://github.com/ros2/common_interfaces/blob/rolling/diagnostic_msgs/msg/DiagnosticArray.msg) 与 [DiagnosticStatus](https://github.com/ros2/common_interfaces/blob/rolling/diagnostic_msgs/msg/DiagnosticStatus.msg)。总线监听的局限可对照 [Linux SocketCAN 文档](https://docs.kernel.org/networking/can.html#local-loopback-of-sent-frames)。`robopilot/snapshot`、关节清单和允许的末端型号属于本项目的接入约定。
 
 双足轮腿案例的检查项可以沿着以下资料复核。
 
@@ -87,7 +87,7 @@ RAG 是检索增强生成。先根据问题查出相关原文，再把这些原�
 | 强化学习评估 | [Stable-Baselines3 评估建议](https://stable-baselines3.readthedocs.io/en/master/guide/rl_tips.html)讨论了独立测试环境、随机种子与重复实验。每回合跌倒率的分母需要由具体实验说明。 |
 | 示教数据 | [LeRobotDataset v3 数据结构](https://huggingface.co/docs/lerobot/lerobot-dataset-v3#format-design)记录轨迹边界、时间戳及特征。[scikit-learn 的分组验证说明](https://scikit-learn.org/stable/modules/cross_validation.html#cross-validation-iterators-for-grouped-data)解释了为什么相关样本应按组划分。 |
 | 闭环表现 | [Ross 等，AISTATS 2011](https://proceedings.mlr.press/v15/ross11a.html)分析了策略动作影响后续观测的问题。训练与验证损失都无法直接给出闭环成功率。 |
-| 接口和延迟 | [Isaac Lab 跨仿真器策略迁移](https://isaac-sim.github.io/IsaacLab/v2.3.2/source/experimental-features/newton-physics-integration/sim-to-sim.html)说明关节顺序差异。[ROS 2 实时系统说明](https://design.ros2.org/articles/realtime_background.html)讨论截止时间与延迟。项目示例里的更新频率和时延不代表具体平台要求。 |
+| 接口和延迟 | [Isaac Lab 跨仿真器策略迁移](https://isaac-sim.github.io/IsaacLab/v2.3.2/source/experimental-features/newton-physics-integration/sim-to-sim.html)说明关节顺序差异。[ROS 2 实时系统说明](https://design.ros2.org/articles/realtime_background.html)讨论截止时间与延迟。更新频率和时延要求由具体平台决定。 |
 | 仿真与真机差异 | [Chamorro 等的轮腿越障研究](https://arxiv.org/html/2402.06143v1)第 III-C 和 IV-B、IV-C 节说明轮胎接触、传感器观测和控制延迟的影响。论文实验对应特定机器人和任务。 |
 
 用以下命令运行[检索与技能测试](../tests/test_knowledge.py)。其中 15 个内置问题只用于检查当前小型示例库的首条命中结果，不能代表真实运维问题的准确率。

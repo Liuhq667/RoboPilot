@@ -4,8 +4,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from robopilot.sim2real import DEMO, inspect_sim2real
+from robopilot.sim2real import inspect_sim2real
 from robopilot.privacy import safe_text
+
+
+DEMO = Path(__file__).parent / "fixtures" / "sim2real.json"
 
 
 class Sim2RealTests(unittest.TestCase):
@@ -18,8 +21,8 @@ class Sim2RealTests(unittest.TestCase):
         return inspect_sim2real(self.file)
 
     def test_demo_and_copy_preserve_origin_and_priority(self):
-        result = inspect_sim2real()
-        self.assertEqual(result, inspect_sim2real(DEMO))
+        self.assertIn("未指定", inspect_sim2real()["错误"])
+        result = inspect_sim2real(DEMO)
         self.assertEqual(result, self.analyze())
         self.assertEqual(result["来源"], "Sim2Real 合成样例")
         self.assertEqual(result["状态"], "优先复核")

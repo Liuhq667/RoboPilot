@@ -1,6 +1,7 @@
 import re
 
-from .operations import DIAGNOSTICS, HOST, targets
+from .operations import DIAGNOSTICS, HOST, pc_targets, targets
+from . import ros_read
 
 
 LABELS = {
@@ -14,8 +15,8 @@ LABELS = {
 
 
 def is_concept(q):
-    return bool(re.search("原理|什么是|区别|概念|是什么|包括|知识库", q) and not re.search(
-        "什么原因|什么故障|什么错误|什么问题|检查|查看|实测|排查|查询当前", q))
+    return bool(re.search("原理|什么是|区别|概念|是什么|包括|知识库|如何接入|怎么安装|如何安装|怎么配置|如何配置|怎样检查|如何检查|怎么检查|如何检测|怎么检测|怎么选|如何选择|能不能检查|可以检查", q) and not re.search(
+        "什么原因|什么故障|什么错误|什么问题|帮我检查|查看当前|实测|排查当前|查询当前", q))
 
 
 def analysis_tasks(q):
@@ -54,19 +55,78 @@ def scope(question):
     return "，".join(topics), True
 
 
+GUARDED = set(DIAGNOSTICS) | {"read_robot_status", "diagnose_robot", "inspect_training_run",
+                               "inspect_metrics", "inspect_sim2real"}
+
+
 def restrict(question, tools):
     q, restricted = scope(question)
-    if not restricted:
-        return tools
     allowed = set(objectives(q))
+    if not restricted:
+        if balance_task(q) and not is_concept(q):
+            allowed.update(("get_topic_frequency", "get_serial_status", "get_service_status"))
+        return {name: tool for name, tool in tools.items() if name not in GUARDED or name in allowed}
     for exclusion in re.findall(r"(?:" + DENY + r")([^，,。；;！\n]+)", question.casefold()):
         allowed.difference_update(objectives(re.split(ONLY, exclusion, maxsplit=1)[0]))
     return {name: tool for name, tool in tools.items() if name in allowed}
 
 
+def missing_inputs(question, tools):
+    q, _ = scope(question)
+    wanted = objectives(q)
+    absent = set(wanted).intersection(GUARDED).difference(tools)
+    if not absent:
+        return "", False
+    reasons = []
+    if absent.intersection(("get_ros2_nodes", "get_ros2_logs", "get_topic_frequency")):
+        reasons.append("未接入 ROS 2 网络，请确认环境后用 --telemetry ros2 启动。" if ros_read.available()
+                       else "当前 Python 环境缺少 ROS 2 接口或消息包，无法读取节点、话题或日志。")
+    if "get_motor_status" in absent:
+        reasons.append("没有接入电机反馈，无法判断电机是否在线或故障。")
+    if "get_imu_data" in absent:
+        reasons.append("没有接入 IMU 遥测，无法判断姿态数据。")
+    if "get_serial_status" in absent:
+        reasons.append("没有可用的串口数据源。")
+    if "get_can_status" in absent:
+        reasons.append("未启用可用的 Linux CAN 接口，未监听总线。")
+    if absent.intersection(("read_robot_status", "diagnose_robot")):
+        reasons.append("未接入机器人关节数据。请指定真实快照或已配置的驱动接口。")
+    if "get_service_status" in absent:
+        reasons.append("没有可查的目标服务。服务状态检查需要 Linux systemd 和 --service。")
+    if absent.intersection(("get_error_logs", "get_system_logs")):
+        reasons.append("未配置可用的系统日志来源。")
+    for name, flag in (("inspect_metrics", "metrics"), ("inspect_sim2real", "sim2real"),
+                       ("inspect_training_run", "training")):
+        if name in absent:
+            reasons.append(f"未指定 --{flag}，无法{LABELS[name]}。")
+    unavailable = not set(wanted).intersection(tools)
+    if balance_task(q) and {"get_motor_status", "get_imu_data"} <= absent:
+        unavailable = True
+    return "检测不到所需数据。" + "".join(reasons), unavailable
+
+
 def evidence_gap(data):
-    return ("错误" in data or bool(re.search(r"未采集|未启用|证据不足|无消息|未收到日志|未知|跨度不足",
+    return ("错误" in data or bool(re.search(r"未采集|未启用|证据不足|无消息|未收到日志|未知|跨度不足|未检出可见记录",
                                            str(data.get("状态", "")))))
+
+
+def check_observations(question, result):
+    q, _ = scope(question)
+    if is_concept(q) or not re.search("检查|检测|查看|体检|排查|诊断|查询|读一下|查一下|看看|查下", q):
+        return result["answer"]
+    wanted = set(objectives(q)) - {"search_knowledge"}
+    if not wanted:
+        return result["answer"]
+    observed = {n: data for (n, _), data in result["evidence"].items() if n in wanted}
+    if not observed:
+        return "本轮未取得对应的工具读数，无法确认实际状态。可用 /check 加问题在本地复核。"
+    gaps = [f"{LABELS[name]} · {data.get('错误') or data.get('状态') or '未知'}"
+            for name, data in observed.items() if evidence_gap(data)]
+    if not gaps:
+        return result["answer"]
+    if len(gaps) == len(observed):
+        return "本轮未取得足够的观测数据。\n\n" + "\n".join("- " + item for item in gaps)
+    return result["answer"] + "\n\n以下项目缺少读数，不能判断是否正常。\n" + "\n".join("- " + item for item in gaps)
 
 
 def propose(available, steps):
@@ -107,15 +167,12 @@ def objectives(question, observed=None):
         names = ops
     elif re.search(r"轮腿|强化学习|模仿学习|策略部署|训练日志|训练摘要|示教|\b(rl|il|ppo|mujoco)\b", q):
         names = ["inspect_training_run"]
-    elif re.search("机器人|关节|机械臂|末端|canable|故障|总线", q) and not re.search("yolo|深度学习", q):
+    elif re.search("机器人|关节|机械臂|末端|canable|总线", q) and not re.search("yolo|深度学习", q):
         names = ["read_robot_status", "diagnose_robot"]
     elif re.search("yolo|深度学习", q):
         names = ["get_gpu_info", "get_python_env", "get_cpu_info", "get_memory_info", "get_disk_info"]
     else:
-        names = [name for name, pattern in (
-            ("get_cpu_info", "cpu|处理器"), ("get_gpu_info", "显卡|gpu|显存"),
-            ("get_memory_info", "内存|ram"), ("get_disk_info", "磁盘|硬盘|[a-z] ?盘|剩余空间"),
-            ("get_python_env", "环境|python|torch")) if re.search(pattern, q)]
+        names = pc_targets(q)
     return {name: LABELS.get(name, name) for name in names}
 
 

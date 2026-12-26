@@ -9,30 +9,35 @@ from robopilot import robot
 from robopilot.robot import Robot
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "robot.json"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 class SnapshotTests(unittest.TestCase):
-    def test_both_scenarios(self):
-        demo = Robot()
-        self.assertEqual(demo.read()["来源"], "模拟故障")
+    def test_both_scenarios_require_explicit_files(self):
+        demo = Robot("file", path=FIXTURES / "robot.json")
+        self.assertEqual(demo.read()["来源"], "本地快照")
         self.assertEqual(demo.read()["电机应答"], "8/10")
         self.assertEqual(demo.read()["未应答"], "左臂 3、4")
         findings = " ".join(demo.diagnose()["发现"])
         for term in ("CANable", "左臂 3、4", "8/10", "none", "revo2"):
             self.assertIn(term, findings)
-        healthy = Robot("healthy")
+        healthy = Robot("file", path=FIXTURES / "robot-healthy.json")
         self.assertEqual(healthy.read()["电机应答"], "10/10")
         self.assertEqual(healthy.diagnose()["状态"], "已检项目未见异常")
 
-    def test_file_and_demo_use_the_same_rules(self):
-        result = Robot("file", path=EXAMPLE).diagnose()
-        self.assertEqual(result["来源"], "本地快照")
-        self.assertEqual(result["发现"], Robot().diagnose()["发现"])
+    def test_no_source_means_no_evidence_or_hardware_probes(self):
+        with patch.object(robot, "_receive_ros") as ros, patch.object(robot, "_socketcan") as can:
+            obj = Robot()
+            self.assertIn("未采集", obj.diagnose()["错误"])
+            self.assertNotIn("电机应答", obj.read())
+            self.assertNotIn("未应答", obj.read())
+            ros.assert_not_called()
+            can.assert_not_called()
 
     def test_unknown_source_never_defaults_to_demo(self):
-        with self.assertRaises(ValueError):
-            Robot("unavailable")
+        for name in ("unavailable", "demo", "healthy"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                Robot(name)
 
     def test_missing_is_not_unresponsive_and_snapshot_is_cached_per_question(self):
         with tempfile.TemporaryDirectory() as folder:

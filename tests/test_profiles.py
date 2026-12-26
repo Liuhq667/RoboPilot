@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from robopilot.transport import ChatError
-from robopilot import providers
+from robopilot import profiles, providers
 from robopilot.__main__ import main, parse
 from robopilot.profiles import ProfileStore, model_choices, model_status, REFRESH_SECONDS
 from robopilot.session import Session
@@ -38,6 +38,162 @@ class Profiles(unittest.TestCase):
             self.keys[target] = key
         if action == "delete":
             self.keys.pop(target, None)
+
+    def windows_locations(self):
+        local = self.root / "old user #1"
+        old = local / "RoboPilot" / "connections.sqlite3"
+        new = self.root / "project" / ".robopilot" / "connections.sqlite3"
+        self.enterContext(patch.object(profiles.sys, "platform", "win32"))
+        self.enterContext(patch.dict(os.environ, {"LOCALAPPDATA": str(local)}))
+        self.enterContext(patch.object(profiles, "DEFAULT_CONNECTIONS", new, create=True))
+        known = self.enterContext(patch.object(profiles, "_known_local_appdata", return_value=local, create=True))
+        return old, new, known
+
+    def test_windows_lazy_migration_uses_identity_without_accessing_credentials(self):
+        old, new, known = self.windows_locations()
+        self.discover.return_value = ["org/a", "org/b"]
+        prior = ProfileStore(old)
+        a = prior.connect(CUSTOM)
+        prior.connect(dict(CUSTOM, name="另一条"))
+        prior.toggle_favorite(a.profile_id, "org/a")
+        prior.remember(a, success=True)
+        memory = self.root / "memory.sqlite3"
+        first = Session(a, db=memory)
+        first.configure(budget="12", price_in="2", price_out="3")
+        first.close()
+        original = old.read_bytes()
+        expected = prior.profiles()
+        self.vault.reset_mock()
+        self.discover.reset_mock()
+        self.hidden.reset_mock()
+        store = ProfileStore()
+        self.assertEqual(store.path, new)
+        known.assert_not_called()
+        self.assertFalse(new.parent.exists())
+        self.assertEqual(store.profiles(), expected)
+        self.assertEqual(ProfileStore(new).profiles(), expected)
+        self.assertEqual(old.read_bytes(), original)
+        self.assertEqual(list(old.parent.iterdir()), [old])
+        self.assertNotIn(a.key.encode(), new.read_bytes())
+        self.vault.assert_not_called()
+        self.discover.assert_not_called()
+        self.hidden.assert_not_called()
+        resumed = Session(store.pick(a.profile_id, "org/a"), db=memory)
+        self.addCleanup(resumed.close)
+        self.assertEqual(resumed.settings_view()["budget"], "12")
+        self.assertEqual(resumed.client.scope, a.scope)
+        known.reset_mock()
+        for entry in expected:
+            store.delete(entry["id"])
+        self.assertEqual(ProfileStore().profiles(), [])
+        known.assert_not_called()
+        self.assertEqual(old.read_bytes(), original)
+
+    def test_windows_first_save_keeps_legacy_records_and_omits_unrelated_columns(self):
+        old, new, _ = self.windows_locations()
+        old.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(old)) as db, db:
+            db.execute("CREATE TABLE connections(id TEXT PRIMARY KEY, name TEXT, provider TEXT, "
+                       "model TEXT, base_url TEXT, other TEXT)")
+            db.execute("INSERT INTO connections VALUES(?,?,?,?,?,?)",
+                       ("a" * 32, "旧模型", "openai", "manual", None, "never-copy-this-value"))
+        original = old.read_bytes()
+        store = ProfileStore()
+        b = store.connect(CUSTOM)
+        self.assertEqual([entry["id"] for entry in store.profiles()], [b.profile_id, "a" * 32])
+        self.assertEqual(old.read_bytes(), original)
+        self.assertNotIn(b"never-copy-this-value", new.read_bytes())
+
+    def test_windows_failed_import_keeps_original_and_can_retry(self):
+        old, new, _ = self.windows_locations()
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"damaged")
+        with self.assertRaises(ChatError):
+            ProfileStore().profiles()
+        self.assertEqual(old.read_bytes(), b"damaged")
+        self.assertFalse(new.exists())
+        self.assertFalse(new.parent.exists() and list(new.parent.iterdir()))
+        old.unlink()
+        previous = ProfileStore(old)
+        previous.connect(CUSTOM)
+        self.assertEqual(ProfileStore().profiles(), previous.profiles())
+
+    def test_windows_import_does_not_publish_partially_valid_connections(self):
+        old, new, _ = self.windows_locations()
+        store = ProfileStore(old)
+        store.connect(CUSTOM)
+        store.connect(dict(CUSTOM, name="旧目录中的另一条"))
+        with closing(sqlite3.connect(old)) as db, db:
+            db.execute("UPDATE connections SET id='invalid' WHERE rowid=2")
+        original = old.read_bytes()
+        self.vault.reset_mock()
+        with self.assertRaises(ChatError):
+            ProfileStore().profiles()
+        self.assertEqual(old.read_bytes(), original)
+        self.assertFalse(new.exists())
+        self.assertEqual(list(new.parent.iterdir()), [])
+        self.vault.assert_not_called()
+
+    def test_windows_active_legacy_transaction_is_not_read_as_a_stale_snapshot(self):
+        old, new, _ = self.windows_locations()
+        source = ProfileStore(old)
+        source.connect(CUSTOM)
+        with closing(sqlite3.connect(old)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE connections SET name='in progress'")
+            with self.assertRaises(ChatError):
+                ProfileStore().profiles()
+            self.assertFalse(new.exists())
+            db.rollback()
+        self.assertEqual(ProfileStore().profiles(), source.profiles())
+
+    def test_windows_concurrent_first_open_preserves_a_competing_connection_store(self):
+        old, new, _ = self.windows_locations()
+        ProfileStore(old).connect(CUSTOM)
+        other = ProfileStore(self.path)
+        other.connect(dict(CUSTOM, name="并发窗口"))
+        expected = other.profiles()
+
+        def publish_another_store(*args):
+            new.write_bytes(self.path.read_bytes())
+            raise FileExistsError
+
+        target = (Path, "rename") if os.name == "nt" else (os, "link")
+        with patch.object(*target, side_effect=publish_another_store):
+            self.assertEqual(ProfileStore().profiles(), expected)
+        self.assertEqual(list(new.parent.iterdir()), [new])
+
+    def test_windows_never_imports_a_linked_or_redirected_legacy_file(self):
+        old, new, known = self.windows_locations()
+        old.parent.mkdir(parents=True)
+        ProfileStore(old).connect(CUSTOM)
+        genuine = Path.lstat
+        linked = Mock(wraps=genuine(old), st_nlink=2, st_file_attributes=0, st_mode=genuine(old).st_mode)
+        with patch.object(Path, "lstat", lambda p: linked if p == old else genuine(p)), self.assertRaises(ChatError):
+            ProfileStore().profiles()
+        self.assertFalse(new.exists())
+        known.return_value = self.root / "different-user"
+        self.assertEqual(ProfileStore().profiles(), [])
+        self.assertFalse(new.exists())
+
+    def test_explicit_store_and_non_windows_store_ignore_legacy_location(self):
+        old, new, known = self.windows_locations()
+        ProfileStore(old).connect(CUSTOM)
+        self.assertEqual(ProfileStore(self.path).profiles(), [])
+        with patch.object(profiles.sys, "platform", "linux"):
+            self.assertIsNone(ProfileStore().path)
+            self.assertEqual(ProfileStore().profiles(), [])
+        known.assert_not_called()
+        self.assertFalse(new.exists())
+
+    def test_windows_without_legacy_has_no_file_until_first_save(self):
+        old, new, _ = self.windows_locations()
+        store = ProfileStore()
+        self.assertFalse(store.profiles())
+        self.assertFalse(new.exists())
+        store.connect(CUSTOM)
+        self.assertTrue(new.is_file())
+        self.assertFalse(old.exists())
 
     def test_add_without_a_model_then_reopen_the_same_connection(self):
         self.discover.return_value = ["deepseek-v4-pro"]

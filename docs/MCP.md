@@ -1,30 +1,43 @@
 # 只读 MCP 工具扩展
 
-RoboPilot 可以按本机用户的配置启动一个独立 Python 服务，读取预先约定的状态字段。默认关闭。本例使用合成数据，不读取主机状态，也不需要 API Key、网络或实体机器人。
+RoboPilot 可以按本机用户的配置启动独立的 Python 服务，读取预先约定的状态字段。默认不启动任何外部工具，输入 `/mcp` 可核对当前配置。
 
-## 1. 跑通一次调用
+## 1. 配置自己已审阅的只读工具
 
-在项目根目录打开 PowerShell，先运行以下命令。
+将下列内容按实际情况修改，保存到本机私有目录中的 `mcp.json`。配置只定义协议和允许的字段，不含设备数据。需要已有的服务脚本按所约定的协议回应请求。
 
-```powershell
-.\.venv\Scripts\python.exe -X utf8 -m robopilot --mcp examples/mcp.json --stateless --plain
+```json
+{
+  "servers": {
+    "device": {
+      "script": "device_reader.py",
+      "tools": {
+        "health": {
+          "description": "读取设备健康状态",
+          "fields": {
+            "状态": ["在线", "离线", "未知"],
+            "电量百分比": "number"
+          }
+        }
+      }
+    }
+  }
+}
 ```
 
-输入 `/mcp`，确认出现 `mcp_demo_health`。这一步只列出本地配置允许的工具，不启动服务。再输入 `/mcp mcp_demo_health`。预期得到“在线”、电量 76%、模拟标记和来源。输入 `/exit` 退出。
-
-也可以一次运行完整示例。
+使用自己审阅过的配置路径启动。
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -m robopilot --mcp examples/mcp.json --stateless --ask "/mcp mcp_demo_health"
+.\.venv\Scripts\python.exe -X utf8 -m robopilot --mcp ".\.robopilot\mcp.json" --stateless --plain
 ```
 
-在线会话加上 `--live --provider menu` 并去掉 `--plain` 或 `--ask`，即可让选定模型按需要请求这些工具。普通在线问答可能向所选服务商发送工具名称、本机配置的描述和筛选后的读数，也可能计费。只想查看本地结果时使用上述离线命令。
+输入 `/mcp` 确认出现配置中的名称。列出配置不会启动服务。确认脚本可以在本机运行后，再输入 `/mcp mcp_device_health` 调用。若脚本、工具声明或返回字段无效，程序应阻止接入或直接报告无法获取数据。
+
+在线交互时可用 `--live --provider menu` 替换 `--stateless --plain`。普通在线问答可能向所选服务商发送工具名称、本机配置的描述和筛选后的读数，也可能计费。只想查看本地结果时使用上述离线命令。
 
 ## 2. 理解一条工具调用
 
-打开[本地白名单](../examples/mcp.json)、[桥接代码](../robopilot/mcp_bridge.py)和[演示服务](../robopilot/mcp_demo.py)。
-
-1. 用户在启动参数中指定 JSON 文件。客户端检查字段和脚本，在本地把服务名 `demo` 与工具名 `health` 组合成 `mcp_demo_health`。
+1. [桥接代码](../robopilot/mcp_bridge.py)检查配置字段和脚本，把服务名 `device` 与工具名 `health` 组合成 `mcp_device_health`。
 2. 执行时，客户端复核脚本内容是否改变，再以独立进程运行。按 [MCP 标准输入输出传输规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)交换逐行 UTF-8 JSON-RPC 消息。子进程接收协议消息和空参数，不接收原始聊天内容。
 3. 客户端发送 `initialize`，协商版本与工具能力，再发送 `notifications/initialized`。支持 2025-11-25 与 2025-06-18 两个版本。具体交互见 [MCP 生命周期规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)。
 4. 客户端通过 `tools/list` 检查目标工具名称、只读标记和零参数声明。只有检查通过才发送 `tools/call`。每次调用使用新进程，完成后关闭输入流并回收进程。
@@ -32,7 +45,7 @@ RoboPilot 可以按本机用户的配置启动一个独立 Python 服务，读�
 
 ## 3. 接入自己审阅过的服务
 
-把示例配置复制到个人目录，按下表修改。配置和脚本均需可信。配置路径变动时，要重新核对相对路径。
+请按以下约定检查配置。配置和脚本均需可信。配置路径变动时，要重新核对相对路径。
 
 | 配置项 | 约束 |
 | --- | --- |

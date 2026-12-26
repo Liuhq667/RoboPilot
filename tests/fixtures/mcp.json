@@ -1,7 +1,7 @@
 {
   "servers": {
     "demo": {
-      "script": "../robopilot/mcp_demo.py",
+      "script": "mcp_demo.py",
       "tools": {
         "health": {
           "description": "只读查询 MCP 演示站点的模拟状态与电量",

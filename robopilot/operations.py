@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 import re
+import sys
 
-from . import pc_tools, system_tools, telemetry
+from . import pc_tools, ros_read, system_tools, telemetry
 
 LOG_SOURCES = {**system_tools.SOURCES, "off": "未选择"}
 TELEMETRY_SOURCES = {**telemetry.SOURCES, "off": "未选择"}
@@ -9,10 +10,10 @@ TELEMETRY_SOURCES = {**telemetry.SOURCES, "off": "未选择"}
 
 @dataclass(frozen=True)
 class Sources:
-    logs: str = "demo"
+    logs: str = "host"
     log_file: str | None = None
-    service: str = "robot.service"
-    telemetry: str = "demo"
+    service: str | None = None
+    telemetry: str = "host"
     telemetry_file: str | None = None
     topic: str = "/imu/data"
     can: bool = False
@@ -27,43 +28,54 @@ class Sources:
 
     @property
     def label(self):
-        a, b = LOG_SOURCES[self.logs], TELEMETRY_SOURCES[self.telemetry]
-        return a if a == b else f"日志 {a} / 遥测 {b}"
+        if self.logs == self.telemetry == "host":
+            return "本机只读"
+        if self.telemetry == "off":
+            return LOG_SOURCES[self.logs]
+        if self.logs == "off":
+            return TELEMETRY_SOURCES[self.telemetry]
+        return f"{LOG_SOURCES[self.logs]} / {TELEMETRY_SOURCES[self.telemetry]}"
 
     def describe(self):
+        serial = "仅按需枚举本机串口" if self.telemetry == "host" else TELEMETRY_SOURCES[self.telemetry]
+        devices = TELEMETRY_SOURCES[self.telemetry] if self.telemetry in ("file", "ros2") else "未接入"
+        if self.telemetry == "ros2" and not ros_read.available():
+            devices = "检测不到 ROS 2 所需的 Python 接口"
         return [
-            "CPU、内存与温度　运行助手的主机",
-            "系统日志和服务　" + LOG_SOURCES[self.logs] +
-            (f" · {self.service}" if self.logs == "host" else ""),
-            f"串口、电机、IMU 和 ROS 2　{TELEMETRY_SOURCES[self.telemetry]} · {self.topic}",
-            "CAN 检查　" + ("Linux can0 被动监听" if self.can else "未启用"),
+            "CPU、GPU、内存、磁盘与 Python　运行助手的主机",
+            "系统日志　" + LOG_SOURCES[self.logs] + (f" · {self.service}" if self.service else ""),
+            "串口　" + serial,
+            "电机、IMU 与 ROS 2　" + devices +
+            (f" · {self.topic}" if self.telemetry in ("file", "ros2") else ""),
+            "CAN 检查　" + ("Linux can0 被动监听" if self.can and sys.platform == "linux" else "未启用"),
         ]
 
     def functions(self):
-        logs = None if self.logs == "off" else system_tools.SystemTools(
-            self.logs, path=self.log_file, service=self.service)
+        yield "get_cpu_temperature", _temperature, "CPU 温度 · 仅运行助手的主机"
+        if self.logs == "file" or (self.logs == "host" and sys.platform in system_tools.HOSTS):
+            logs = system_tools.SystemTools(self.logs, path=self.log_file, service=self.service)
+            for name, desc in LOGS.items():
+                if name == "get_service_status" and self.logs != "file" and not (self.service and sys.platform == "linux"):
+                    continue
+                yield name, getattr(logs, name), desc + " · " + LOG_SOURCES[self.logs]
+        bus = self.can and sys.platform == "linux"
         robot = telemetry.Telemetry("host" if self.telemetry == "off" else self.telemetry,
-                                    path=self.telemetry_file, topic=self.topic,
-                                    can_enabled=self.can)
-        for name, desc in DIAGNOSTICS.items():
-            if name == "get_cpu_temperature":
-                yield name, _temperature, desc + " · 仅运行助手的主机"
-            elif name in LOGS:
-                yield name, getattr(logs, name) if logs else _off, desc + " · " + LOG_SOURCES[self.logs]
-            else:
-                label = TELEMETRY_SOURCES[self.telemetry]
-                if name == "get_can_status":
-                    label = "被动监听 can0" if self.can else "未启用"
-                enabled = name == "get_can_status" or self.telemetry != "off"
-                yield name, getattr(robot, name) if enabled else _off, desc + " · " + label
-
-
-def _off():
-    return {"来源": "未选择", "错误": "该来源未配置，未采集。用 /sources 查看当前选择。"}
+                                    path=self.telemetry_file, topic=self.topic, can_enabled=bus)
+        if bus:
+            yield "get_can_status", robot.get_can_status, "被动监听 Linux can0"
+        if self.telemetry == "host":
+            yield "get_serial_status", robot.get_serial_status, "仅枚举本机串口，不能证明电机在线"
+        elif self.telemetry == "file" or (self.telemetry == "ros2" and ros_read.available()):
+            for name in TELEMETRY:
+                yield name, getattr(robot, name), DIAGNOSTICS[name] + " · " + TELEMETRY_SOURCES[self.telemetry]
 
 
 def _temperature():
-    return {"来源": "助手所在主机", **pc_tools.get_cpu_temperature()}
+    result = {"来源": "助手所在主机", **pc_tools.get_cpu_temperature()}
+    if result.get("CPU 温度 (°C)") is None:
+        result.pop("说明", None)
+        result["错误"] = "检测不到可用的 CPU 温度读数。"
+    return result
 
 
 LOGS = {
@@ -83,21 +95,35 @@ DIAGNOSTICS = {
     "get_cpu_temperature": "CPU 温度",
 }
 HOST = {"get_cpu_info": "CPU 信息", "get_memory_info": "内存信息", "get_cpu_temperature": "CPU 温度"}
-CHECK_TOOLS = (*HOST, *(n for n in DIAGNOSTICS if n not in HOST and n != "get_system_logs"))
-CHECK_PROMPT = ("请做一次运维体检，检查 CPU、内存、温度、服务和错误日志、ROS 2、"
-                "USB 串口、电机、IMU 与 CAN，区分模拟和实测，按优先级给出排查建议。")
+TELEMETRY = ("get_serial_status", "get_motor_status", "get_imu_data", "get_ros2_nodes",
+             "get_ros2_logs", "get_topic_frequency")
+CHECK_TOOLS = (*HOST, "get_error_logs")
+CHECK_PROMPT = "运维体检"
+
+
+def pc_targets(q):
+    topics = {"get_cpu_info": "cpu|处理器", "get_gpu_info": "显卡|gpu|显存",
+              "get_memory_info": r"内存|\bram\b", "get_disk_info": "磁盘|硬盘|[a-z] ?盘|剩余空间",
+              "get_python_env": "环境|python|torch"}
+    selected = [name for name, pattern in topics.items() if re.search(pattern, q)]
+    if not selected and re.search("电脑|计算机|本机|硬件|主机配置", q):
+        return list(pc_tools.TOOLS)
+    return selected
 
 
 def targets(q):
-    if re.search("整机体检|运维体检|整机巡检|全面巡检|全套检查", q):
+    q = q.casefold()
+    if re.search("整机体检|运维体检|整机巡检|全面巡检|全套检查|系统体检", q):
         return list(CHECK_TOOLS)
     if "训练日志" in q or "训练摘要" in q:
         return []
-    ros = bool(re.search(r"ros\s*2|rosout", q))
+    ros = bool(re.search(r"(?<![a-z])ros(?:\s*2|out)?(?![a-z])", q))
     selected = []
-    if re.search(r"系统日志|服务日志|日志文件|journal", q) or ("日志" in q and not ros):
+    if (not ros and re.search(r"日志|系统事件|事件查看器|journal", q)) or re.search(r"windows.{0,5}(日志|事件)", q):
         selected.append("get_system_logs")
-    if re.search("报错|错误|异常日志|error", q) and "训练" not in q and (not ros or selected):
+    component = ros or re.search("电机|轮速|编码器|imu|串口|机器人|关节|显卡|cuda|python", q)
+    host_failure = re.search(r"蓝屏|死机|异常重启|意外关机|(?:电脑|系统|主机|windows).{0,5}故障", q)
+    if (host_failure or re.search("报错|错误|异常日志|error|警告|严重事件", q)) and "训练" not in q and (selected or not component):
         selected.append("get_error_logs")
     if re.search(r"服务状态|服务运行|服务正常|服务检查|检查服务|服务是否|systemd|systemctl|\.service", q):
         selected.append("get_service_status")
@@ -116,7 +142,7 @@ def targets(q):
             selected.append("get_ros2_logs")
         if not selected:
             selected.extend(("get_ros2_nodes", "get_ros2_logs", "get_topic_frequency"))
-    if re.search(r"can(?!able)|总线监听", q):
+    if re.search(r"(?<![a-z])(?:socket)?can(?![a-z]|\s+(?:you|i|we|it)\b)|总线监听", q):
         selected.append("get_can_status")
     if re.search("温度|温区|过热|主机体检", q):
         selected.append("get_cpu_temperature")
@@ -125,6 +151,10 @@ def targets(q):
             selected.append("get_cpu_info")
         if "内存" in q or "主机体检" in q:
             selected.append("get_memory_info")
+        for name, pattern in (("get_disk_info", "硬盘|磁盘|[a-z] ?盘|剩余空间"),
+                              ("get_gpu_info", "gpu|显卡|显存"), ("get_python_env", "python|torch")):
+            if re.search(pattern, q):
+                selected.append(name)
     return selected
 
 
@@ -143,7 +173,7 @@ def report(data):
     if whole:
         sources = dict.fromkeys(r.get("来源", "未知") for n, r in data.items()
                                 if n not in HOST and n != "get_can_status")
-        lines.append("主机信息来自运行助手的电脑。日志与遥测来源　" + "、".join(sources))
+        lines.append("主机信息来自运行助手的电脑。日志来源　" + "、".join(sources))
         findings = [c["类型"] for c in classes if c["类型"] != "未分类"]
         if findings:
             lines.append("**日志线索**　" + " → ".join(findings) + "。顺序不能证明因果。")
@@ -160,7 +190,7 @@ def report(data):
         source = result.get("来源", "助手所在主机" if name in HOST else "未取得")
         fields = {k: v for k, v in result.items() if k not in skipped}
         if whole and name == "get_error_logs":
-            fields = {k: v for k, v in fields.items() if k in ("错误", "记录数", "警告数", "错误数", "未分类数")}
+            fields = {k: v for k, v in fields.items() if k in ("错误", "记录数", "警告数", "错误数", "严重数", "未分类数", "范围", "状态", "采集时间")}
         if "状态" in fields:
             fields = {"状态": fields.pop("状态"), **fields}
         label = HOST.get(name, DIAGNOSTICS.get(name, name))
@@ -170,7 +200,9 @@ def report(data):
                 lines.append("- " + _brief(event))
     for item in classes:
         first = item.get("首次") or "时间未知"
-        lines.append(f"- {first}　{item['类型']} × {item['次数']}　{item['建议']}")
+        ids = "、".join(map(str, item.get("事件 ID", [])))
+        event_ids = f"（事件 ID {ids}）" if ids else ""
+        lines.append(f"- {first}　{item['类型']}{event_ids} × {item['次数']}　{item['建议']}")
     if whole:
-        lines.append("用 /evidence 核对读数。模拟数据和文件快照不能证明设备当前状态。")
+        lines.append("用 /evidence 核对读数。历史日志和文件快照不能证明设备当前状态。")
     return "\n\n".join(lines)

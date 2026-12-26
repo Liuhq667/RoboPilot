@@ -4,16 +4,19 @@
 
 ## 快速开始
 
-在 Windows 上安装 64 位 Python 3.14 和 Python 启动器。解压源码或克隆仓库后，在包含 `README.md` 的目录打开 PowerShell。安装依赖需要联网，离线诊断无需密钥。
+在 Windows 上安装 64 位 Python 3.14 和 Python 启动器。解压源码或克隆仓库后，在项目根目录打开 PowerShell。建议将项目解压到空间充足的数据盘。安装依赖需要联网，离线诊断无需密钥。
 
 ```powershell
+New-Item -ItemType Directory -Force .\.robopilot\tmp | Out-Null
+$env:TEMP = $env:TMP = $env:TMPDIR = (Resolve-Path .\.robopilot\tmp).Path
+$env:PIP_CACHE_DIR = Join-Path $PWD '.robopilot\pip-cache'
 py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements-windows.lock
 .\.venv\Scripts\python.exe -m pip check
-.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --ask '机器人诊断'
+.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --ask '/check 检查磁盘剩余空间'
 ```
 
-首次诊断使用模拟数据。预期 10 个电机中有 8 个应答，左臂 3、4 号未应答。跟着[一次机器人诊断的完整流程](docs/WALKTHROUGH.md)切换到正常样例，对照工具选择和诊断结论。Linux ARM64 用户请参考[树莓派部署](docs/PI.md)。
+第一次诊断读取运行程序的主机。用 `/sources` 核对已启用的数据源，再按[读数核对步骤](docs/WALKTHROUGH.md)查看工具调用和返回值。Linux ARM64 用户请参考[树莓派部署](docs/PI.md)。
 
 ## 交互界面
 
@@ -21,23 +24,25 @@ py -3.14 -m venv .venv
 
 **[在线启动](RoboPilot-Online.cmd)**　直接进入聊天。初次使用点下方[添加 API](docs/chooser.svg)，只在专用输入框中粘贴密钥。核对服务商后点“保存”。无需预先填写内置型号。点输入框下方的型号即可切换，重启会恢复上次使用的连接。点“管理 API”可删除。详见[添加与管理](docs/DEPLOY.md)。
 
-**[离线启动](RoboPilot.cmd)**　输入 `/check 机器人诊断` 再输入 `/evidence`，对照模拟故障与证据。输入 `/sample healthy` 后复测，最后用 `/sample demo` 切回。更多[试用题与参考答案](docs/TESTING.md)。
+**[离线启动](RoboPilot.cmd)**　输入 `/check 检查 Windows 系统日志`，再输入 `/evidence` 核对摘要。没有电机反馈时，[界面会直接提示缺少数据](docs/diagnosis.svg)。更多[试用题与核对方法](docs/TESTING.md)。
 
 发送后可以看到当前步骤。点“执行记录”查看本轮计划与工具调用，点“停止”取消后续步骤。已经发出的请求仍可能计费。点“新对话”清空本轮上下文并保留未发送的草稿。
 
 粘贴多行报错会将各行合并为一条可编辑的问题。发送前请去掉私人路径、密钥和其他敏感信息，整条问题限 4000 字。
 
-### 0.6.0 试用路径
+### 0.7.0 试用路径
 
 | 想试的能力 | 输入或入口 | 观察重点 |
 | --- | --- | --- |
-| [动态排查](docs/AGENT.md) | `/check 机器人突然失去平衡`，再输入 `/plan` | 比较模拟故障和正常场景下的补查步骤 |
-| [长期记忆](docs/AGENT.md) | `/remember 设备 训练机 = RTX 4060`，再输入 `/recall 显卡` | 按连接隔离，重复写入同类同名记录会更新 |
-| [训练曲线](docs/METRICS.md) | `/check YOLO 训练曲线` 或 `/check PPO 训练曲线` | 训练和验证损失是否背离，奖励和跌倒率是否同时上升 |
-| [仿真到实机](docs/SIM2REAL.md) | `/check Sim2Real 检查` | 对比观测顺序、动作尺度、控制周期与时延 |
-| [本地 MCP](docs/MCP.md) | 用 `--mcp examples/mcp.json` 启动后输入 `/mcp mcp_demo_health` | 用独立进程读取演示站点的模拟状态 |
+| [主机体检](docs/AGENT.md) | `/check`，再输入 `/trace` | CPU、内存、温度和系统错误日志。不会主动探测 ROS 或机器人 |
+| [系统日志](docs/SYSTEM.md) | `/check 检查系统日志与错误` | Windows 只查 System 通道，Linux 使用 journal。留意时间范围、采样上限与读取权限 |
+| [缺少设备](docs/TELEMETRY.md) | `/check 检查电机` | 没接入反馈时说明无法判断，串口可见也不能证明电机在线 |
+| [长期记忆](docs/AGENT.md) | `/remember 设备 训练机 = RTX 4060`，再输入 `/recall 显卡` | 仅在这条信息符合实际时保存，按连接隔离 |
+| [训练曲线](docs/METRICS.md) | 启动时用 `--metrics` 指定自己的 CSV，再输入 `/check PPO 训练曲线` | 结合奖励、跌倒率和训练步数看趋势 |
+| [仿真到实机](docs/SIM2REAL.md) | 用 `--sim2real` 指定对照文件，输入 `/check Sim2Real 检查` | 对比观测顺序、动作尺度、控制周期与时延 |
+| [本地 MCP](docs/MCP.md) | 用 `--mcp` 指定自己的配置，再输入 `/mcp` | 仅启用已配置、已审阅的工具 |
 
-在输入框里直接描述现象即可。用 `/check` 加问题可强制本地诊断。训练和迁移示例默认使用合成数据，分析自己的文件前先用 `/sources` 核对来源。
+用 `/check` 加问题可强制本地诊断。先按当前平台、配置和提问筛选工具，再检查证据。缺少权限、接口或文件时会明确提示。测试数据只放在 `tests/fixtures/`，正式启动不加载，运行镜像不包含测试集。
 
 ## 架构和阅读顺序
 
@@ -79,16 +84,16 @@ RoboPilot-Online.cmd  /  RoboPilot.cmd  /  robopilot-pi.sh
 | 记忆、输入保护、费用 | [SQLite](robopilot/memory.py) · [敏感信息检查](robopilot/privacy.py) · [计量](robopilot/meter.py) · [参考费率](robopilot/pricing.py) |
 | CPU、GPU、磁盘、系统和日志 | [硬件](robopilot/pc_tools.py) · [运维工具与数据源](robopilot/operations.py) · [日志和服务](robopilot/system_tools.py) · [接入说明](docs/SYSTEM.md) |
 | 机器人快照、串口、CAN、ROS 2 | [快照](robopilot/robot.py) · [遥测](robopilot/telemetry.py) · [ROS 2](robopilot/ros_read.py) · [串口采集](robopilot/serial_capture.py) |
-| 训练运行分析 | [训练摘要](robopilot/training.py) · [样例](examples/training.json) · [指标口径](docs/LOCOMOTION.md) |
+| 训练运行分析 | [训练摘要](robopilot/training.py) · [训练曲线](docs/METRICS.md) · [指标口径](docs/LOCOMOTION.md) |
 | 知识库和 Skills | [检索实现](robopilot/knowledge.py) · [参考资料](knowledge/) · [技能步骤](skills/) · [扩展说明](docs/KNOWLEDGE.md) |
-| 回归验证 | [自动化测试](tests/) · [内置离线验收](robopilot/evaluation.py) · [手动试用](docs/TESTING.md) |
+| 回归验证 | [自动化测试](tests/) · [内置离线验收](tests/evaluation.py) · [手动试用](docs/TESTING.md) |
 
 ## 使用和扩展
 
 - **连接与费用**　[模型列表](docs/picker.svg)支持搜索和收藏。[设置](docs/settings.svg)可设深度思考、每题模型和工具次数、单次输出与月预算。次数填 0 表示不限，单次输出默认 4096 Token。月预算默认关闭。在线请求可能计费，[本机用量估算](docs/USAGE.md)以服务商账单为准。
-- **接入设备**　先用 `/sources` 核对数据源。[终端首页](docs/home.svg)无账户即可打开，文档中的模型清单使用示例连接。默认启动时，主机读数来自运行进程的电脑，日志、关节和遥测使用样例。详见[状态快照](docs/ROBOT.md)、[遥测和 ROS 2](docs/TELEMETRY.md)、[树莓派](docs/PI.md)。实机需要另行联调。
+- **接入设备**　先用 `/sources` 核对数据源。[终端首页](docs/home.svg)无账户即可打开，模型列表截图展示内置的未验证候选。系统日志取自主机可见记录，关节和遥测要显式接入。详见[状态快照](docs/ROBOT.md)、[遥测和 ROS 2](docs/TELEMETRY.md)、[树莓派](docs/PI.md)。实机需要另行联调。
 - **新增工具**　先写只读函数与测试，在 [registry](robopilot/tools.py) 或 [Sources.functions](robopilot/operations.py) 登记能力与参数。需要离线支持时再添加规则和示例。用 `/tools` 检查注册，验证缺数据、异常和重复调用。
-- **本地文件**　`.venv/` 是运行环境，`.robopilot/` 存放本项目的偏好、计量和可选归档。连接目录及 Windows 凭据单独存放。跨设备部署只复制项目源码和公开样例。
+- **本地文件**　`.venv/` 是运行环境，`.robopilot/` 存放连接目录、偏好、计量和可选归档。Windows 启动脚本将进程的临时目录设置在项目内，API Key 仍由当前用户的 Windows 凭据管理器保管。跨设备部署只复制源码，重新添加密钥。
 
 在项目根目录运行以下命令可做离线验证。环境安装和 Docker 用法见[部署说明](docs/DEPLOY.md)。
 
@@ -99,4 +104,4 @@ RoboPilot-Online.cmd  /  RoboPilot.cmd  /  robopilot-pi.sh
 
 `--eval --json` 输出可解析的[离线验收报告](docs/TESTING.md)。这些用例验证本地规则和工具流程。云端模型能力、树莓派性能和真实设备的可靠性需要单独评测。
 
-在项目根目录执行 `python tools/package_source.py` 可生成源码 ZIP 和 SHA-256 校验文件。打包只收录清单中的文件，会去除 Python 注释和文档字符串，并校验程序结构。公开示例若被替换成自己的数据，请先还原再打包。
+在项目根目录执行 `python tools/package_source.py` 可生成源码 ZIP 和 SHA-256 校验文件。打包只收录清单中的文件，会去除 Python 注释和文档字符串，并校验程序结构。新版回读校验通过后，自动清理同一 `dist/` 中版本更低、校验文件匹配且包内版本一致的源码包及其校验文件。不要把个人数据放进测试目录。

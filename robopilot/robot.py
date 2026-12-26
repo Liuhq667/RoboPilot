@@ -9,7 +9,7 @@ import time
 
 SOURCES = {
     "off": "未选择",
-    "demo": "模拟故障", "healthy": "模拟正常", "file": "本地快照",
+    "file": "本地快照",
     "ros2": "ROS 2 /diagnostics", "socketcan": "SocketCAN can0",
 }
 GROUPS = {"L": "左臂", "R": "右臂", "H": "头部"}
@@ -17,15 +17,6 @@ JOINTS = ("L1", "L2", "L3", "L4", "R1", "R2", "R3", "R4", "H1", "H2")
 FLAGS = {"canable", *JOINTS}
 HANDS = {"configured_hand", "expected_hand"}
 LEVELS = ("OK", "WARN", "ERROR", "STALE")
-
-
-def _demo(healthy):
-    return {
-        "canable": healthy,
-        **{name: healthy or name not in ("L3", "L4") for name in JOINTS},
-        "configured_hand": "revo2" if healthy else "none",
-        "expected_hand": "revo2",
-    }
 
 
 def _unique(pairs):
@@ -145,7 +136,7 @@ def _summary(data):
 
 class Robot:
 
-    def __init__(self, source="demo", *, path=None):
+    def __init__(self, source="off", *, path=None):
         if source not in SOURCES:
             raise ValueError("未知机器人数据源。")
         self.source = source
@@ -155,7 +146,7 @@ class Robot:
 
     def _collect(self):
         if self.source == "off":
-            return {"错误": "当前没有关节快照。可用 /check 查看已选日志与遥测，或启动时指定 --robot。"}
+            return {"错误": "未配置关节数据源，未采集电机反馈，无法判断设备状态。"}
         if self.source == "file":
             return _summary(_file(self.path))
         if self.source == "ros2":
@@ -163,7 +154,7 @@ class Robot:
             return {"ROS 2 分级": counts, **_summary(fields)}
         if self.source == "socketcan":
             return {"经典 CAN 帧": _socketcan()}
-        return _summary(_demo(self.source == "healthy"))
+        raise ValueError
 
     def read(self):
         with self._lock:

@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+import importlib.util
 from math import hypot, isfinite, sqrt
 from time import monotonic
 
@@ -10,6 +11,14 @@ LEVELS = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "FATAL"}
 KEYWORDS = {"serial": ("serial", "usb", "uart", "串口"),
             "timeout": ("timeout", "timed out", "超时"), "imu": ("imu", "惯性")}
 READER = "robopilot_telemetry"
+
+
+def available():
+    try:
+        return all(importlib.util.find_spec(name) is not None for name in
+                   ("rclpy", "diagnostic_msgs", "rcl_interfaces", "sensor_msgs"))
+    except (AttributeError, ImportError, OSError, ValueError):
+        return False
 
 
 def _driver(msg):

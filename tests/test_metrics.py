@@ -21,16 +21,17 @@ class MetricsTests(unittest.TestCase):
         self.assertNotIn("模拟", report["来源"])
         return report
 
-    def test_demo_and_explicit_demo_sources(self):
+    def test_only_explicit_files_are_analyzed(self):
         for kind, issue in (("yolo", "过拟合"), ("ppo", "回报上升但跌倒率也上升")):
             with self.subTest(kind=kind):
-                report = inspect_metrics(kind=kind)
+                self.assertIn("未指定", inspect_metrics(kind=kind)["错误"])
+                demo = Path(__file__).parent / "fixtures" / (kind + ".csv")
+                report = inspect_metrics(demo, kind=kind)
                 self.assertEqual(report["类型"], kind.upper())
                 self.assertEqual(report["记录数"], 8)
-                self.assertIn("模拟", report["来源"])
+                self.assertEqual("本地训练曲线", report["来源"])
                 self.assertIn(issue, str(report["待复核"]))
                 self.assertIn("不能", report["限制"])
-                demo = Path(__file__).resolve().parents[1] / "examples" / (kind + ".csv")
                 self.assertEqual(inspect_metrics(demo), report)
         self.assertEqual(inspect_metrics(), inspect_metrics(kind="ppo"))
         self.assertIn("错误", inspect_metrics(kind="private"))
