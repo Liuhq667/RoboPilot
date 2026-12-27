@@ -27,6 +27,7 @@ def page(*ids, **extra):
 
 class CatalogTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", {"no_proxy": "*"}))
         self.https = self.enterContext(patch("robopilot.catalog.http.client.HTTPSConnection"))
         self.enterContext(patch("robopilot.catalog.http.client.HTTPConnection",
                                 side_effect=AssertionError("禁止连接明文接口")))

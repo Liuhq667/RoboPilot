@@ -4,7 +4,7 @@ from decimal import Decimal
 import json
 import re
 
-from .transport import ChatError
+from .transport import ChatError, RequestNotSent
 from .pricing import PRICE_DATE, rate, tariff, tokens_from
 
 
@@ -261,27 +261,34 @@ class Meter:
         ident, held = self._reserve(prompt, output, month(), settings, check_cancel)
         client.last_usage = None
         rejected = False
+        attempted = False
         try:
             check_cancel()
-        except ChatError:
-            with self.db:
-                self.db.execute("DELETE FROM api_usage WHERE id=? AND scope=?", (ident, self.scope))
-            raise
-        try:
+            attempted = True
             return client.send(request)
+        except RequestNotSent:
+            attempted = False
+            raise
         except ChatError as exc:
             rejected = exc.status in (400, 401, 402, 403, 404, 422, 429)
             raise
         finally:
-            t = tokens_from(client.last_usage)
-            if t:
-                price = self._rate(t.input, at=now, settings=settings)
-                cost = str(price.charge(t)) if price else None
-                values = (t.input, t.output, t.cached, t.reasoning, cost, "0")
+            if attempted:
+                self._settle(ident, client.last_usage, now, settings, "0" if rejected else str(held))
             else:
-                values = (None, None, None, None, None, "0" if rejected else str(held))
-            with self.db:
-                self.db.execute("""UPDATE api_usage SET inp=?,out=?,cached=?,reasoning=?,cost=?,held=?
-                                   WHERE id=?""", (*values, ident))
-            self.turn.add(*values)
-            self.session.add(*values)
+                with self.db:
+                    self.db.execute("DELETE FROM api_usage WHERE id=? AND scope=?", (ident, self.scope))
+
+    def _settle(self, ident, usage, now, settings, held):
+        t = tokens_from(usage)
+        if t:
+            price = self._rate(t.input, at=now, settings=settings)
+            cost = str(price.charge(t)) if price else None
+            values = (t.input, t.output, t.cached, t.reasoning, cost, "0")
+        else:
+            values = (None, None, None, None, None, held)
+        with self.db:
+            self.db.execute("""UPDATE api_usage SET inp=?,out=?,cached=?,reasoning=?,cost=?,held=?
+                               WHERE id=?""", (*values, ident))
+        self.turn.add(*values)
+        self.session.add(*values)

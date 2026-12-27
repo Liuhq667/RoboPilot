@@ -14,6 +14,7 @@ PRO = "deepseek-v4-pro"
 
 class ModelSwitchTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", {"no_proxy": "*"}))
         self.https = self.enterContext(patch("robopilot.transport.http.client.HTTPSConnection"))
         self.enterContext(patch("robopilot.transport.http.client.HTTPConnection",
                                 side_effect=AssertionError("不应使用明文 HTTP")))

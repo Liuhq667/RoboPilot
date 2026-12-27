@@ -1,9 +1,12 @@
-from contextlib import closing
+from contextlib import ExitStack, contextmanager
 import getpass
 import http.client
 import json
 import re
+import ssl
 import sys
+from urllib.parse import urlsplit
+from urllib.request import getproxies_environment, proxy_bypass_environment
 import warnings
 
 
@@ -13,6 +16,49 @@ class ChatError(Exception):
         self.status = status
         self.usage = None
         super().__init__(message)
+
+
+class RequestNotSent(ChatError):
+    pass
+
+
+def _proxy_for(host, port):
+    proxies = getproxies_environment()
+    value = proxies.get("https") or proxies.get("all")
+    if not value or proxy_bypass_environment(f"{host}:{port}", proxies):
+        return None
+    try:
+        proxy = urlsplit(value)
+        if (not value.isprintable() or " " in value or proxy.scheme != "http" or not proxy.hostname
+                or proxy.username is not None or proxy.port == 0 or proxy.netloc.endswith(":")
+                or proxy.path not in ("", "/") or proxy.query or proxy.fragment):
+            raise ValueError
+        return proxy.hostname, proxy.port or 80
+    except ValueError:
+        raise RequestNotSent("代理配置无效。HTTPS_PROXY 或 ALL_PROXY 需为不含账号密码的 http://主机:端口。") from None
+
+
+@contextmanager
+def https_connection(host, timeout):
+    target = urlsplit("//" + host)
+    port = target.port or 443
+    proxy = _proxy_for(target.hostname, port)
+    address = proxy or (host,)
+    with ExitStack() as stack:
+        try:
+            conn = http.client.HTTPSConnection(*address, timeout=timeout)
+            stack.callback(conn.close)
+            if proxy:
+                conn.set_tunnel(target.hostname, port)
+            conn.connect()
+        except ssl.SSLCertVerificationError:
+            raise RequestNotSent("HTTPS 证书验证失败，请核对系统时间和证书。未发送 API 请求。") from None
+        except ssl.SSLError:
+            raise RequestNotSent("无法建立 HTTPS 加密连接，请核对网络和 TLS 设置。未发送 API 请求。") from None
+        except (OSError, http.client.HTTPException, UnicodeError):
+            hint = "无法通过代理连接，请检查代理服务和端口" if proxy else "直连失败，请检查网络和 HTTPS_PROXY 设置"
+            raise RequestNotSent(f"{hint}。未发送 API 请求。") from None
+        yield conn
 
 
 def read_api_key(label="DeepSeek"):
@@ -67,14 +113,14 @@ def post_chat(request, key, *, provider="deepseek"):
 def post_json(request, key, host, path):
     payload = json.dumps(request, ensure_ascii=False)
     if contains_secret(payload, key):
-        raise ChatError("消息疑似含有密钥，已拦截，本轮未发送。")
+        raise RequestNotSent("消息疑似含有密钥，已拦截，本轮未发送。")
 
     headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
     body = payload.encode("utf-8")
     try:
         deep = (request.get("thinking") == {"type": "enabled"} or request.get("enable_thinking") is True
                 or request.get("reasoning", {}).get("effort") == "high")
-        with closing(http.client.HTTPSConnection(host, timeout=180 if deep else 45)) as conn:
+        with https_connection(host, timeout=180 if deep else 45) as conn:
             conn.request("POST", path, body=body, headers=headers)
             reply = conn.getresponse()
             if reply.status != 200:

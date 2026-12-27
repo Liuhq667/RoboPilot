@@ -4,7 +4,15 @@
 
 在项目目录运行 `./robopilot-ubuntu.sh` 打开本地聊天。初次部署见[快速开始](../README.md#快速开始)，验收与限制见[实测报告](UBUNTU_VALIDATION.md)。默认不向模型服务发送内容。
 
-需要在线时，先确认所选服务商、价格和月预算。本人在交互终端运行 `./robopilot-ubuntu.sh --live --provider deepseek` 等命令。仅在隐藏提示中输入本人的密钥，或使用已配置的对应环境变量。不要在提问、参数、脚本或普通文件中填写密钥。当前 Linux 版本不支持 Windows 凭据管理器，也尚未接入 Secret Service。
+在线使用前，请先确认服务商、价格和月预算。例如，运行 `./robopilot-ubuntu.sh --live --provider deepseek` 可连接 DeepSeek。Linux 版从对应环境变量或终端隐藏提示读取密钥，不保存到本地凭据库。请勿在聊天框、命令行参数、脚本或普通文件中填写密钥。
+
+### 代理与连接排查
+
+聊天和模型列表查询共用启动终端的 `HTTPS_PROXY`，未设置时读取 `ALL_PROXY`。同名变量以小写为准。支持不含账号密码的 HTTP 代理，格式为 `http://主机:端口`。未配置代理或目标匹配 `NO_PROXY` 时直连。
+
+程序通过 CONNECT 建立隧道，验证目标服务的 HTTPS 证书后才发送 API 请求。代理连接失败时不会自动重试或改走直连。调整代理后重新启动 RoboPilot，在聊天框输入 `/refresh-models` 查询目录，再用 `/models` 查看结果。
+
+建立连接或校验证书失败时，程序会释放本次预算预留。请求已发出但未收到用量回执时，程序可能保留预估金额。实际费用以服务商账单为准。
 
 ## Windows 启动
 

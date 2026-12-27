@@ -1,13 +1,104 @@
 import json
+import ssl
 import unittest
 from unittest.mock import patch
 import warnings
 
-from robopilot import transport as api
+from robopilot import catalog, transport as api
+from robopilot.providers import Client
+from robopilot.session import Session
+
+
+class ProxyTests(unittest.TestCase):
+    def setUp(self):
+        self.key = "unit-test-placeholder"
+        self.enterContext(patch.dict("os.environ", {"HTTPS_PROXY": "http://proxy.example:3128"}, clear=True))
+        self.https = self.enterContext(patch.object(api.http.client, "HTTPSConnection"))
+        self.conn = self.https.return_value
+        self.conn.getresponse.return_value.status = 200
+        self.conn.getresponse.return_value.read.return_value = b'{"data":[{"id":"one"}]}'
+
+    def post(self):
+        return api.post_json({"input": "hello"}, self.key, "api.openai.com", "/v1/responses")
+
+    def test_responses_and_catalog_tunnel_without_bearer_in_connect(self):
+        self.post()
+        self.https.assert_called_once_with("proxy.example", 3128, timeout=45)
+        self.conn.set_tunnel.assert_called_once_with("api.openai.com", 443)
+        self.assertEqual(self.conn.request.call_args.args, ("POST", "/v1/responses"))
+        self.assertEqual(self.conn.request.call_args.kwargs["headers"]["Authorization"], "Bearer " + self.key)
+        self.https.reset_mock()
+        self.assertEqual(catalog.discover(Client("openai", "one", "test", self.key)), ["one"])
+        self.https.assert_called_once_with("proxy.example", 3128, timeout=catalog.TIMEOUT)
+        self.conn.set_tunnel.assert_called_once_with("api.openai.com", 443)
+        self.assertEqual(self.conn.request.call_args.args, ("GET", "/v1/models"))
+
+    def test_custom_port_lowercase_and_no_proxy(self):
+        with patch.dict("os.environ", {"https_proxy": "http://localhost:8080/", "NO_PROXY": ".openai.com"}):
+            self.post()
+            self.https.assert_called_once_with("api.openai.com", timeout=45)
+            self.conn.set_tunnel.assert_not_called()
+            self.https.reset_mock()
+            api.post_json({}, self.key, "notopenai.com:8443", "/api")
+            self.https.assert_called_once_with("localhost", 8080, timeout=45)
+            self.conn.set_tunnel.assert_called_once_with("notopenai.com", 8443)
+
+    def test_bad_proxy_is_not_echoed_or_bypassed(self):
+        for url in ("socks5://hidden:1080", "http://hidden@localhost", "http://localhost:hidden",
+                    "http://[hidden", "http://localhost:8080/hidden"):
+            with self.subTest(url=url), patch.dict("os.environ", {"HTTPS_PROXY": url}):
+                with self.assertRaisesRegex(api.ChatError, "代理") as error:
+                    self.post()
+                self.assertNotIn("hidden", str(error.exception))
+                self.https.assert_not_called()
+
+    def test_failed_tunnel_never_sends_or_holds_budget_but_read_timeout_does(self):
+        session = Session(Client("openai", "gpt-6.3-astra", "test", self.key), db=":memory:")
+        self.addCleanup(session.close)
+        self.conn.connect.side_effect = OSError(self.key)
+        self.conn.getresponse.side_effect = TimeoutError(self.key)
+        with self.assertRaisesRegex(api.ChatError, "代理") as error:
+            session.ask("你好")
+        self.assertNotIn(self.key, str(error.exception))
+        self.https.assert_called_once()
+        self.conn.request.assert_not_called()
+        self.conn.close.assert_called_once()
+        self.assertEqual(session.meter.monthly().held, 0)
+        self.assertEqual(session.meter.monthly().count, 0)
+        self.assertEqual(session.meter.turn.count, 0)
+        self.conn.connect.side_effect = None
+        with self.assertRaisesRegex(api.ChatError, "超时"):
+            session.ask("你好")
+        self.conn.request.assert_called_once()
+        self.assertGreater(session.meter.monthly().held, 0)
+
+    def test_failed_tls_does_not_send_or_retry_direct(self):
+        with patch.dict("os.environ", {"ALL_PROXY": "http://localhost:3128"}, clear=True):
+            self.conn.connect.side_effect = ssl.SSLCertVerificationError(self.key)
+            with self.assertRaisesRegex(api.ChatError, "证书") as error:
+                self.post()
+        self.assertNotIn(self.key, str(error.exception))
+        self.https.assert_called_once_with("localhost", 3128, timeout=45)
+        self.conn.request.assert_not_called()
+        self.conn.close.assert_called_once()
+
+    def test_local_block_and_tls_setup_failure_leave_no_reservation(self):
+        session = Session(Client("openai", "gpt-6.3-astra", "test", self.key), db=":memory:")
+        self.addCleanup(session.close)
+        self.https.side_effect = ssl.SSLError(self.key)
+        for message in (self.key, "hello"):
+            with self.subTest(message=message):
+                request = {"messages": [{"role": "user", "content": message}], "max_tokens": 501}
+                with self.assertRaises(api.ChatError) as error:
+                    session.meter.send(request)
+                self.assertNotIn(self.key, str(error.exception))
+                self.assertEqual(session.meter.monthly().count, 0)
+        self.https.assert_called_once()
 
 
 class TransportTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", {"no_proxy": "*"}))
         self.key = "unit-test-placeholder"
         self.https = self.enterContext(patch.object(api.http.client, "HTTPSConnection"))
         self.conn = self.https.return_value

@@ -211,6 +211,7 @@ class SessionTests(unittest.TestCase):
 
 class ProviderTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"no_proxy": "*"}))
         self.enterContext(patch.dict(os.environ, {env: "" for _, env, _ in PROVIDERS.values()}))
         self.vault = self.enterContext(patch("robopilot.providers._vault", return_value=None))
         self.read = self.enterContext(patch("robopilot.providers.read_api_key", return_value="unit-test-key"))

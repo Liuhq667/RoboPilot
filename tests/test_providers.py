@@ -21,6 +21,7 @@ RESPONSE_FINAL = {"status": "completed", "output": [OUTPUT]}
 
 class ProtocolTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", {"no_proxy": "*"}))
         self.http = self.enterContext(patch("robopilot.transport.http.client.HTTPSConnection"))
         self.conn = self.http.return_value
         self.reply = self.conn.getresponse.return_value

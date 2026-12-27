@@ -1,10 +1,9 @@
-from contextlib import closing
 import http.client
 import json
 import re
 from urllib.parse import urlencode, urlsplit
 
-from .transport import ChatError, ENDPOINTS
+from .transport import ChatError, ENDPOINTS, https_connection
 from .privacy import safe_text
 from .providers import Client, uses_responses, validate_base_url, validate_model
 
@@ -35,7 +34,7 @@ def _endpoint(client):
 
 def _page(host, path, key):
     try:
-        with closing(http.client.HTTPSConnection(host, timeout=TIMEOUT)) as conn:
+        with https_connection(host, timeout=TIMEOUT) as conn:
             conn.request("GET", path, headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
             response = conn.getresponse()
             if response.status != 200:
