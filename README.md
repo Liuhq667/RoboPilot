@@ -2,7 +2,7 @@
 
 RoboPilot 是一款在终端运行的机器人运维助手。用中文提问，即可检查主机资源和系统日志、分析机器人遥测和训练曲线，并核对工具调用记录与采集到的读数。
 
-**默认离线、只读，无需 API 密钥。** 设备未接入时会提示缺少哪些数据。程序不会驱动电机或重启服务。
+**本地诊断只读，无需 API 密钥。** 设备未接入时会提示缺少哪些数据。程序不会驱动电机或重启服务。
 
 [界面预览](docs/home.svg) · [部署指南](docs/DEPLOY.md) · [树莓派](docs/PI.md) · [ROS 2 与遥测](docs/TELEMETRY.md) · [训练分析](docs/METRICS.md) · [Ubuntu 验证报告](docs/UBUNTU_VALIDATION.md)
 
@@ -18,6 +18,8 @@ python3 -m venv .venv
 ./robopilot-ubuntu.sh
 ```
 
+无参数启动进入在线聊天。首次使用点“添加 API”，选择服务商，在密钥框输入密钥并点“保存”，再选择模型。密钥存入[桌面密钥环](docs/DEPLOY.md#ubuntu-启动)，下次启动恢复最近的连接和模型。仅在本地排查请运行 `./robopilot-ubuntu.sh --plain`。
+
 **Windows** · PowerShell 和 64 位 Python 3.14
 
 ```powershell
@@ -30,9 +32,11 @@ py -3.14 -m venv .venv
 
 在聊天框输入 `/sources` 查看可用数据源，再输入 `/check 检查系统日志和错误`。用 `/trace` 查看执行步骤，`/evidence` 核对读数，`/exit` 退出。
 
+接入 [EvoBot-H10](docs/H10.md) 后，用 `/h10` 分析训练与评测结果，`/h10 list` 查看实验列表。即使已连接在线模型，这些命令也只在本机处理，结果不发送给服务商。
+
 ## 在线模型（可选）
 
-Ubuntu 运行 `./robopilot-ubuntu.sh --live --provider openai`，Windows 双击 `RoboPilot-Online.cmd`。只在隐藏输入提示或专用密钥框中填写 API 密钥。在线提问会将问题、相关上下文和工具结果发给所选服务商，可能产生费用。
+Ubuntu 直接运行 `./robopilot-ubuntu.sh`，Windows 双击 `RoboPilot-Online.cmd`。可在“管理 API”中添加或删除连接。普通在线提问会将问题、相关上下文和工具结果发给所选服务商，可能产生费用。
 
 | 命令 | 用途 |
 | --- | --- |

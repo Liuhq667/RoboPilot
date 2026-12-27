@@ -63,13 +63,13 @@ def https_connection(host, timeout):
 
 def read_api_key(label="DeepSeek"):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise ChatError("需要支持隐藏输入的本地终端，请在 PowerShell 中运行。")
+        raise ChatError("需要支持隐藏输入的本地交互终端。")
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         try:
             key = getpass.getpass(f"{label} API Key（输入不可见，粘贴后按回车）> ").strip()
         except (getpass.GetPassWarning, OSError):
-            raise ChatError("无法隐藏输入，已停止。请使用本地 PowerShell。") from None
+            raise ChatError("无法隐藏输入，已停止。请使用本地交互终端。") from None
     if not key or not key.isascii() or not key.isprintable() or " " in key:
         raise ChatError("密钥为空或包含异常字符，未发起请求。")
     return key

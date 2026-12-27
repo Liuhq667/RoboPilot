@@ -9,6 +9,8 @@ LABELS = {
     "get_skill": "读取排查步骤", "read_robot_status": "获取关节快照",
     "diagnose_robot": "检查关节和末端配置", "search_knowledge": "查找排查依据",
     "inspect_training_run": "核对训练与部署摘要", "inspect_metrics": "分析训练曲线",
+    "inspect_h10": "本地检查 H10 仿真记录",
+    "inspect_rl_environment": "本地核对强化学习环境和 H10 资源",
     "inspect_sim2real": "对比仿真和实机指标", "get_disk_info": "磁盘容量",
     "get_gpu_info": "GPU 和显存", "get_python_env": "当前 Python 环境",
 }

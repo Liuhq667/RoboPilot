@@ -1,6 +1,6 @@
 # 第一课 · 从问题追到真实读数
 
-Ubuntu 运行 [./robopilot-ubuntu.sh](../robopilot-ubuntu.sh)，Windows 打开 [RoboPilot.cmd](../RoboPilot.cmd)，逐行输入下列命令。查询仅在当前主机运行，无需密钥或外部设备。
+Ubuntu 运行 `./robopilot-ubuntu.sh --plain`，Windows 打开 [RoboPilot.cmd](../RoboPilot.cmd)，逐行输入下列命令。查询仅在当前主机运行，无需密钥或外部设备。
 
 ```text
 /sources
@@ -24,7 +24,7 @@ Ubuntu 运行 [./robopilot-ubuntu.sh](../robopilot-ubuntu.sh)，Windows 打开 [
 
 打开 [graph.py](../robopilot/graph.py) 的 `build_graph`。LangGraph 在这里决定接下来运行哪段代码，`State` 是这些代码共享的本题数据。重点看 `pending` 里待执行的调用，以及 `evidence` 里实际取得的结果。
 
-磁盘查询通常先选择 `get_disk_info`，拿到结果后再决定是否结束。请在“执行记录”里区分决策轮数和工具调用次数。一轮决策可以选多个工具，也可以直接给出结论。离线决策不消耗模型额度。
+磁盘查询通常先选择 `get_disk_info`，拿到结果后再决定是否结束。用 `/trace` 区分决策轮数和工具调用次数。一轮决策可以选多个工具，也可以直接给出结论。离线决策不消耗模型额度。
 
 ## 3. 看懂 Function Calling
 

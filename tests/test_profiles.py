@@ -180,8 +180,8 @@ class Profiles(unittest.TestCase):
         old, new, known = self.windows_locations()
         ProfileStore(old).connect(CUSTOM)
         self.assertEqual(ProfileStore(self.path).profiles(), [])
-        with patch.object(profiles.sys, "platform", "linux"):
-            self.assertIsNone(ProfileStore().path)
+        with patch.object(profiles.sys, "platform", "linux"), patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root)}):
+            self.assertEqual(ProfileStore().path, self.root / "robopilot" / "connections.sqlite3")
             self.assertEqual(ProfileStore().profiles(), [])
         known.assert_not_called()
         self.assertFalse(new.exists())

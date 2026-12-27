@@ -30,6 +30,10 @@ robopilot/knowledge.py
 robopilot/memory.py
 robopilot/mcp_bridge.py
 robopilot/metrics.py
+robopilot/h10.py
+robopilot/rl_environment.py
+robopilot/h10_evaluation.py
+robopilot/h10_search.py
 robopilot/planning.py
 robopilot/sim2real.py
 robopilot/meter.py
@@ -40,6 +44,7 @@ robopilot/operations.py
 robopilot/pc_tools.py
 robopilot/linux_gpu.py
 robopilot/linux_journal.py
+robopilot/linux_keyring.py
 robopilot/linux_resources.py
 robopilot/pricing.py
 robopilot/privacy.py
@@ -64,6 +69,8 @@ tests/test_ubuntu_eval.py
 tests/test_linux_resources.py
 tests/test_linux_gpu.py
 tests/test_linux_journal.py
+tests/test_linux_keyring.py
+tests/test_ubuntu_launcher.py
 tests/test_ubuntu_routes.py
 tests/support.py
 tests/test_real_environment.py
@@ -75,6 +82,10 @@ tests/test_graph.py
 tests/test_facts.py
 tests/test_mcp_bridge.py
 tests/test_metrics.py
+tests/test_h10.py
+tests/test_rl_environment.py
+tests/test_h10_evaluation.py
+tests/test_h10_search.py
 tests/test_planning.py
 tests/test_sim2real.py
 tests/test_knowledge.py
@@ -122,6 +133,7 @@ docs/AGENT.md
 docs/KNOWLEDGE.md
 docs/MCP.md
 docs/METRICS.md
+docs/H10.md
 docs/SIM2REAL.md
 docs/LOCOMOTION.md
 docs/MODELS.md

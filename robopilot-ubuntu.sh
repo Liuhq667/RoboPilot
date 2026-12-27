@@ -6,4 +6,7 @@ if [ ! -x .venv/bin/python ]; then
     exit 1
 fi
 unset PYTHONHOME PYTHONPATH
+if [ "$#" -eq 0 ]; then
+    set -- --live --provider menu
+fi
 exec .venv/bin/python -B -X utf8 -m robopilot "$@"

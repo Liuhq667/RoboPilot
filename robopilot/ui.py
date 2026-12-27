@@ -422,7 +422,7 @@ class PilotApp(App):
                     if action == "restore":
                         self.status("")
                     elif action == "add":
-                        self.status("API 已保存，已选中 " + client.model)
+                        self.status(("API 已保存，已选中 " if client.profile_id else "本次已连接，未保存 · ") + client.model)
                     else:
                         self.status("已切换连接，已开启新对话。")
                     self.catalog_notice()

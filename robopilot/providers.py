@@ -107,10 +107,13 @@ def validate_base_url(url: str) -> str:
 
 
 def _vault(provider, action="read", key=None):
+    if sys.platform == "linux" and provider.startswith("connections/"):
+        from .linux_keyring import credential
+        return credential(provider, action, _validate(key) if action == "set" else None)
     if sys.platform != "win32":
         if action == "read":
             return None
-        raise ChatError("此功能需要 Windows。其他系统可用环境变量或隐藏输入。")
+        raise ChatError("命令行独立凭据需要 Windows。Ubuntu 请在管理 API 中添加和保存连接。")
     try:
         import win32cred as cred
         import pywintypes

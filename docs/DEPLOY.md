@@ -2,9 +2,17 @@
 
 ## Ubuntu 启动
 
-在项目目录运行 `./robopilot-ubuntu.sh` 打开本地聊天。初次部署见[快速开始](../README.md#快速开始)，验收与限制见[实测报告](UBUNTU_VALIDATION.md)。默认不向模型服务发送内容。
+在项目根目录运行 `./robopilot-ubuntu.sh` 进入在线聊天，等同于 `./robopilot-ubuntu.sh --live --provider menu`。首次安装见[快速开始](../README.md#快速开始)。
 
-在线使用前，请先确认服务商、价格和月预算。例如，运行 `./robopilot-ubuntu.sh --live --provider deepseek` 可连接 DeepSeek。Linux 版从对应环境变量或终端隐藏提示读取密钥，不保存到本地凭据库。请勿在聊天框、命令行参数、脚本或普通文件中填写密钥。
+1. 打开“管理 API”或“添加 API”，选择服务商，在专用密钥框输入密钥并核对接收主机。“测试连接”只查询模型目录，不保存密钥。
+2. 点“保存”将密钥存入当前用户的桌面密钥环。保存时会查询模型目录，不发送聊天。返回聊天界面后，点输入框下方的型号选择模型。普通在线提问可能计费。
+3. 下次无参数启动会恢复最近使用的连接和模型。目录为空或缓存已满 24 小时时会自动刷新。要移除本机连接及密钥，在“管理 API”中点“删除 API”并确认。服务商端的密钥仍有效。
+
+**保存条件**　Ubuntu 桌面需要 `/usr/bin/python3`、`python3-gi`、`gir1.2-secret-1` 及提供 Secret Service 的已解锁密钥环。保存失败不会改用明文文件。连接名称、服务地址和模型目录等元数据位于 `$XDG_DATA_HOME/robopilot/`，未设置时位于 `~/.local/share/robopilot/`。
+
+**命令行直连**　`./robopilot-ubuntu.sh --live --provider openai` 使用相应环境变量或终端隐藏输入。隐藏输入只在本次进程中有效，不会自动绑定菜单连接。若想下次自动恢复，请在菜单中另行添加并保存。请勿把密钥写入聊天框、启动参数或脚本。
+
+**本地诊断**　运行 `./robopilot-ubuntu.sh --plain` 进入离线命令行。单独使用 `--ask` 或 `--eval` 不会开启在线模式。在线聊天中也可用 `/check` 本地排查。[`/h10`](H10.md) 在本机分析训练记录，结果不进入模型上下文或问答归档。
 
 ### 代理与连接排查
 
@@ -51,7 +59,7 @@ Windows 打开[在线入口](../RoboPilot-Online.cmd)直接进入[聊天首页](
 
 **本机存储**　连接名称、服务地址、默认模型和模型清单保存在程序根目录下的 `.robopilot/connections.sqlite3`。项目在 `D:\agent` 时，连接库位于 `D:\agent\.robopilot\connections.sqlite3`。首次访问连接且目标文件不存在时，程序会尝试从旧的 `%LOCALAPPDATA%\RoboPilot\connections.sqlite3` 只读复制记录。原文件保留，不复制凭据。请勿把 `.robopilot` 目录提交到仓库。
 
-API Key 单独保存在当前用户的 Windows 凭据管理器，使用 [CRED_PERSIST_LOCAL_MACHINE](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。凭据存储由操作系统管理。换电脑或 Windows 用户后需重新添加。复制项目或源码包不会带上密钥。请使用个人 Windows 账号打开在线入口。Linux 可用环境变量或隐藏输入。
+API Key 单独保存在当前用户的 Windows 凭据管理器，使用 [CRED_PERSIST_LOCAL_MACHINE](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)。凭据存储由操作系统管理。换电脑或 Windows 用户后需重新添加。复制项目或源码包不会带上密钥。请使用个人 Windows 账号打开在线入口。
 
 在线请求会把问题、近期对话、当前连接的固定偏好、最多三条匹配的分类记忆、技能摘要和所选工具结果发送给服务商。离线和不同已保存连接的记忆彼此分开。默认保留 `/remember` 显式写入的记录、设置和用量。使用 `--save-history` 可额外归档对话。`--stateless` 使用独立的内存数据库，无法读取持久月预算，退出即丢失本次用量。该参数不清除单独管理的连接及凭据。项目数据库位于 `.robopilot/memory.sqlite3`，请把它视为私人文件。`/check` 不调用云端，也不会自动进入后续提问。
 

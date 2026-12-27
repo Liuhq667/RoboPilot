@@ -201,11 +201,43 @@ def _import_profiles(old, path):
 class ProfileStore:
     def __init__(self, path=None):
         self._windows_default = path is None and sys.platform == "win32"
+        self._linux_default = path is None and sys.platform == "linux"
         if self._windows_default:
             path = DEFAULT_CONNECTIONS
+        elif self._linux_default:
+            base = Path(os.getenv("XDG_DATA_HOME", ""))
+            if not base.is_absolute():
+                base = Path.home() / ".local" / "share"
+            path = base / "robopilot" / "connections.sqlite3"
         self.path = Path(path) if path is not None else None
 
+    def _linux_directory(self, create):
+        folder = self.path.parent
+        try:
+            exists = _local_file(self.path)
+            if create:
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if folder.exists():
+                info = folder.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise ChatError("连接目录应仅限当前用户访问，请检查目录权限。")
+            if create and not exists:
+                try:
+                    os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+                except FileExistsError:
+                    pass
+            if exists or create:
+                if not _local_file(self.path):
+                    raise ChatError("连接清单已变动，请重试。")
+                info = self.path.lstat()
+                if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise ChatError("连接清单应仅限当前用户访问，请检查文件权限。")
+        except (OSError, ValueError):
+            raise ChatError("无法访问本机连接目录，请检查用户数据目录权限。") from None
+
     def _prepare(self):
+        if self._linux_default:
+            return self._linux_directory(False)
         if not self._windows_default:
             return
         try:
@@ -223,11 +255,15 @@ class ProfileStore:
     def _db(self):
         if self.path is None:
             raise ChatError("无法定位 Windows 用户目录，未保存连接。请检查 LOCALAPPDATA。")
-        self._prepare()
+        if self._linux_default:
+            self._linux_directory(True)
+        else:
+            self._prepare()
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.path, timeout=3)) as db, db:
                 db.row_factory = sqlite3.Row
+                db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("CREATE TABLE IF NOT EXISTS connections("
                            "id TEXT PRIMARY KEY, name TEXT NOT NULL, provider TEXT NOT NULL, "
                            "model TEXT NOT NULL, base_url TEXT, catalog TEXT DEFAULT '[]', "
@@ -289,7 +325,7 @@ class ProfileStore:
                 providers._vault(target, "set", client.key)
                 written = True
                 if providers._vault(target) != client.key:
-                    raise ChatError("本机凭据写入后未能读回，连接未保存。请检查 Windows 凭据管理器后重试。")
+                    raise ChatError("本机凭据写入后未能读回，连接未保存。请检查系统凭据存储后重试。")
         except ChatError:
             if written:
                 providers._vault(target, "delete")
@@ -383,8 +419,9 @@ class ProfileStore:
             url = providers.validate_base_url(url)
         elif url or (detected and detected != provider):
             raise ChatError("密钥类型和所选服务不符，请核对服务商。")
+        save = sys.platform == "win32" or (sys.platform == "linux" and form.get("save") is True)
         choice = dict(provider=provider, base_url=url, model=form.get("model"),
-                      name=form.get("name", ""), save=sys.platform == "win32")
+                      name=form.get("name", ""), save=save)
         return choice, key
 
     def test_api(self, form):

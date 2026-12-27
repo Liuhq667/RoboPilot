@@ -108,6 +108,29 @@ class ChatConnections(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(self.key.encode(), path.read_bytes())
             self.assertNotIn("待确认的问题".encode(), path.read_bytes())
 
+    async def test_linux_confirm_saves_and_reopens_online(self):
+        with patch("robopilot.profiles.sys.platform", "linux"):
+            app = self.app()
+            async with app.run_test(size=(90, 32)) as pilot:
+                await pilot.click("#manage-button")
+                self.assertIsInstance(app.screen, ConnectionPanel)
+                self.assertIn("密钥环", str(app.screen.query_one("#save-hint", Static).content))
+                app.screen.key.post_message(Paste(self.key))
+                app.screen.provider.value = "deepseek"
+                await pilot.pause()
+                await pilot.click("#confirm")
+                await completed(app, pilot)
+                self.assertEqual(len(self.vault), 1)
+                self.assertTrue(app.session.client.profile_id)
+            previous = self.https.call_count
+            app = self.app()
+            async with app.run_test(size=(90, 32)) as pilot:
+                await completed(app, pilot)
+                self.assertEqual(app.session.mode, "live")
+                self.assertEqual(app.session.client.key, self.key)
+                self.assertEqual(self.https.call_count, previous)
+                self.assertEqual(app.session.turns, [])
+
     async def test_drafts_are_private_to_each_connection_and_cleared_on_exit(self):
         app = self.app()
         first = self.store.add_api({"provider": "deepseek", "api_key": self.key})

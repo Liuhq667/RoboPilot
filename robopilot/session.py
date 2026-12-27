@@ -6,7 +6,7 @@ import sqlite3
 from threading import Event, RLock
 
 from .transport import ChatError
-from . import knowledge, offline
+from . import h10, knowledge, offline
 from .graph import run_turn
 from .memory import DEFAULT_DB, FACT_KINDS, Memory
 from .meter import Meter, Totals
@@ -27,6 +27,7 @@ HELP = """### 排查问题
 - 预览计划 `/plan 机器人失去平衡`　查看上次计划 `/plan`
 - 查看“执行记录”或输入 `/trace`，用 `/evidence` 核对读数
 - 训练与迁移　`/check PPO 训练曲线`　`/check Sim2Real 检查`
+- H10 环境与仿真　`/h10 env`　`/h10`　`/h10 list`　`/h10 编号`，仅在本地检查
 - 工具与技能　`/tools`　`/skills`　`/skill locomotion`　`/search 关节离线`
 - 本机 MCP　列表 `/mcp`　运行 `/mcp 工具名`
 
@@ -90,7 +91,7 @@ def _recent(turns):
 class Session:
     def __init__(self, client=None, *, source="off", path=None, training=None,
                  db=DEFAULT_DB, save_history=False, store=None, sources=None,
-                 metrics=None, sim2real=None, mcp=None):
+                 metrics=None, sim2real=None, mcp=None, h10_root=None):
         self.client = client
         self.store = store
         self.mode = "live" if client else "offline"
@@ -98,6 +99,7 @@ class Session:
         self.source, self.path, self.training = source, path, training
         self.sources = sources or Sources()
         self.metrics, self.sim2real = metrics, sim2real
+        self.h10_root = h10_root
         self.mcp_tools = load_mcp_tools(mcp, self.safe)
         self.archive = save_history
         self.temporary = db == ":memory:"
@@ -185,6 +187,8 @@ class Session:
     def usage_line(self):
         if not self.client:
             return ""
+        if self.last and {"inspect_h10", "inspect_rl_environment"}.intersection(self.last.get("checklist", {})):
+            return "H10 仅本地分析，未调用在线模型"
         return "本题 " + self.meter.turn.short(self.meter.sign) if self.meter.turn.count else "尚无在线用量"
 
     def _settings_command(self, op, value):
@@ -255,10 +259,14 @@ class Session:
                              "关节诊断　" + SOURCES[self.source],
                              "训练分析　" + ("本地摘要" if self.training else fallback),
                              "训练曲线　" + ("本地 CSV" if self.metrics else fallback),
+                             "EvoBot-H10　" + ("已指定目录，/h10 仅本地读取" if self.h10_root else fallback),
                              "Sim2Real　" + ("本地对照文件" if self.sim2real else fallback),
                              f"MCP　已启用 {len(self.mcp_tools)} 个工具"])
         if op == "/plan":
             if value:
+                selector = h10.query(value)
+                if selector is not None:
+                    return planning.describe(self._h10_plan("待检查", selector), preview=True)
                 try:
                     tools = planning.restrict(value, self._tools(value))
                 except ValueError as error:
@@ -369,9 +377,36 @@ class Session:
             except sqlite3.Error:
                 raise ChatError("本地数据库不可用。若本轮已发出请求，请先核对用量。") from None
 
+    @staticmethod
+    def _h10_plan(status, selector):
+        name = "inspect_rl_environment" if selector == "env" else "inspect_h10"
+        return {name: {"目标": planning.LABELS[name], "进度": status}}
+
+    def _inspect_h10(self, selector, emit):
+        self.last, self.events = None, []
+        if selector == "skip":
+            return "本题未读取 H10 实验数据，未发送在线请求。"
+        plan = self._h10_plan("待检查", selector)
+        name = next(iter(plan))
+        self.events.append(f"执行 · {name}()")
+        emit(self.events[0])
+        self._check_cancel()
+        result = h10.inspect(self.h10_root, selector)
+        self._check_cancel()
+        answer = h10.render(result)
+        if not self.safe(answer) or not self.safe(json.dumps(result, ensure_ascii=False)):
+            raise ChatError("本地结果包含敏感或异常内容，已拦截。")
+        plan[name]["进度"] = "证据不足" if "错误" in result else "已取证"
+        self.last = {"rounds": 1, "calls": 1, "online": False, "answer": answer,
+                     "evidence": {(name, "{}"): result}, "checklist": plan}
+        return answer
+
     def _ask(self, text, emit):
         if not self.safe(text) or not 1 <= len(text) <= 4000:
             raise ChatError("内容为空、超过 4000 字或疑似含有密钥，已拦截。")
+        selector = h10.query(text)
+        if selector is not None:
+            return self._inspect_h10(selector, emit)
         local_check = text.partition(" ")[0] == "/check"
         if text.startswith("/") and not local_check:
             answer = self._local(text)

@@ -3,6 +3,7 @@
 !robopilot/pc_tools.py
 !robopilot/linux_gpu.py
 !robopilot/linux_journal.py
+!robopilot/linux_keyring.py
 !robopilot/linux_resources.py
 !robopilot/transport.py
 !robopilot/__init__.py
@@ -15,6 +16,10 @@
 !robopilot/memory.py
 !robopilot/planning.py
 !robopilot/metrics.py
+!robopilot/h10.py
+!robopilot/rl_environment.py
+!robopilot/h10_evaluation.py
+!robopilot/h10_search.py
 !robopilot/sim2real.py
 !robopilot/mcp_bridge.py
 !robopilot/meter.py

@@ -14,7 +14,7 @@ from .privacy import safe_text
 from .transport import ChatError, ENDPOINTS
 
 
-CAN_SAVE = sys.platform == "win32"
+CAN_SAVE = sys.platform in ("win32", "linux")
 ALIASES = {
     "auto": "自动 auto", "deepseek": "深度求索 deep seek", "qwen": "通义千问 百炼 阿里云 dashscope alibaba",
     "openai": "GPT ChatGPT", "tencent_plan": "腾讯云 混元 hunyuan tencent tokenplan token plan 个人",
@@ -221,7 +221,9 @@ class ConnectionPanel(ModalScreen[dict | None]):
                         yield PublicField(id="model", placeholder="留空从模型清单中选择")
                     yield Static("连接名称 · 选填", classes="caption")
                     yield PublicField(id="connection", placeholder="留空使用服务商名称")
-                    yield Static("密钥保存在本机 Windows 凭据管理器。\n测试和保存只向下方服务查询模型清单。", classes="muted")
+                    vault = "系统密钥环" if sys.platform == "linux" else "Windows 凭据管理器"
+                    yield Static(f"点击保存后，密钥存入本机{vault}。\n测试和保存只查询所选服务的模型清单。",
+                                 classes="muted", id="save-hint")
                 with Vertical(id="connection-delete"):
                     yield Static("", id="delete-target", markup=False)
                     yield Static("将从本机移除这条连接和凭据，服务商的密钥仍有效。", classes="muted")
@@ -430,6 +432,7 @@ class ConnectionPanel(ModalScreen[dict | None]):
             if not (form := self._request()):
                 return
             if name == "confirm":
+                form["save"] = True
                 self.dismiss(form)
             elif self.probe:
                 self._lock_fields(True)
