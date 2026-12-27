@@ -6,7 +6,7 @@ import sqlite3
 from threading import Event, RLock
 
 from .transport import ChatError
-from . import h10, knowledge, offline
+from . import h10, knowledge, offline, project_commands
 from .graph import run_turn
 from .memory import DEFAULT_DB, FACT_KINDS, Memory
 from .meter import Meter, Totals
@@ -27,7 +27,9 @@ HELP = """### 排查问题
 - 预览计划 `/plan 机器人失去平衡`　查看上次计划 `/plan`
 - 查看“执行记录”或输入 `/trace`，用 `/evidence` 核对读数
 - 训练与迁移　`/check PPO 训练曲线`　`/check Sim2Real 检查`
-- H10 环境与仿真　`/h10 env`　`/h10`　`/h10 list`　`/h10 编号`，仅在本地检查
+- 项目源码　`/project 目录` 选择并分析，`/project` 重查，`/project env` 核对运行环境
+- 在线复核　`/project ai` 仅发送匿名模块关系和技术标签，可能计费
+- H10 实验记录　`/h10`　`/h10 list`　`/h10 编号`，仅在本地检查
 - 工具与技能　`/tools`　`/skills`　`/skill locomotion`　`/search 关节离线`
 - 本机 MCP　列表 `/mcp`　运行 `/mcp 工具名`
 
@@ -91,7 +93,7 @@ def _recent(turns):
 class Session:
     def __init__(self, client=None, *, source="off", path=None, training=None,
                  db=DEFAULT_DB, save_history=False, store=None, sources=None,
-                 metrics=None, sim2real=None, mcp=None, h10_root=None):
+                 metrics=None, sim2real=None, mcp=None, h10_root=None, project_root=None):
         self.client = client
         self.store = store
         self.mode = "live" if client else "offline"
@@ -100,6 +102,7 @@ class Session:
         self.sources = sources or Sources()
         self.metrics, self.sim2real = metrics, sim2real
         self.h10_root = h10_root
+        self.project_root = project_root
         self.mcp_tools = load_mcp_tools(mcp, self.safe)
         self.archive = save_history
         self.temporary = db == ":memory:"
@@ -187,8 +190,8 @@ class Session:
     def usage_line(self):
         if not self.client:
             return ""
-        if self.last and {"inspect_h10", "inspect_rl_environment"}.intersection(self.last.get("checklist", {})):
-            return "H10 仅本地分析，未调用在线模型"
+        if self.last and not self.last.get("online") and {"inspect_h10", "inspect_project"}.intersection(self.last.get("checklist", {})):
+            return "仅本地分析，未调用在线模型"
         return "本题 " + self.meter.turn.short(self.meter.sign) if self.meter.turn.count else "尚无在线用量"
 
     def _settings_command(self, op, value):
@@ -259,11 +262,16 @@ class Session:
                              "关节诊断　" + SOURCES[self.source],
                              "训练分析　" + ("本地摘要" if self.training else fallback),
                              "训练曲线　" + ("本地 CSV" if self.metrics else fallback),
+                             "项目源码　" + ("已选目录，/project 重新扫描" if self.project_root or self.h10_root
+                                         else "未配置，/project 加本机目录"),
                              "EvoBot-H10　" + ("已指定目录，/h10 仅本地读取" if self.h10_root else fallback),
                              "Sim2Real　" + ("本地对照文件" if self.sim2real else fallback),
                              f"MCP　已启用 {len(self.mcp_tools)} 个工具"])
         if op == "/plan":
             if value:
+                request = project_commands.query(value)
+                if request:
+                    return planning.describe(project_commands.plan(request), preview=True)
                 selector = h10.query(value)
                 if selector is not None:
                     return planning.describe(self._h10_plan("待检查", selector), preview=True)
@@ -377,9 +385,24 @@ class Session:
             except sqlite3.Error:
                 raise ChatError("本地数据库不可用。若本轮已发出请求，请先核对用量。") from None
 
+    def review_modules(self, question, tools, trace):
+        self.meter.reload()
+        self.meter.turn = Totals()
+        settings = self.meter.settings
+        decide = partial(self.meter.send, check_cancel=self._check_cancel)
+        try:
+            return run_turn(question, [], [], tools, decide, self.safe, trace, self._check_cancel,
+                            rounds=min(settings["rounds"] or 5, 5), calls=min(settings["calls"] or 8, 8),
+                            output=settings["output"],
+                            system="你是只读的项目分析助手。仅根据本轮匿名技术证据推理，按需追踪模块。"
+                                   "操作特征只是线索。区分已见事实和推测，不推断训练效果、硬件或用户身份。")
+        finally:
+            if hasattr(self.client, "clear_reasoning"):
+                self.client.clear_reasoning()
+
     @staticmethod
     def _h10_plan(status, selector):
-        name = "inspect_rl_environment" if selector == "env" else "inspect_h10"
+        name = "inspect_h10"
         return {name: {"目标": planning.LABELS[name], "进度": status}}
 
     def _inspect_h10(self, selector, emit):
@@ -404,6 +427,9 @@ class Session:
     def _ask(self, text, emit):
         if not self.safe(text) or not 1 <= len(text) <= 4000:
             raise ChatError("内容为空、超过 4000 字或疑似含有密钥，已拦截。")
+        request = project_commands.query(text)
+        if request is not None:
+            return project_commands.execute(self, request, emit)
         selector = h10.query(text)
         if selector is not None:
             return self._inspect_h10(selector, emit)

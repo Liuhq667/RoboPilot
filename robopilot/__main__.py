@@ -37,6 +37,7 @@ def parse(args=None):
     parser.add_argument("--robot", choices=list(SOURCES), help="关节数据源，默认不接入")
     parser.add_argument("--snapshot", help="--robot file 的本地机器人 JSON 快照")
     parser.add_argument("--training", help="本地训练摘要 JSON")
+    parser.add_argument("--project", help="本地 Python 项目目录，/project 自动追踪源码和依赖")
     parser.add_argument("--h10", help="EvoBot-H10 项目根目录，使用 /h10 仅在本地分析结果表")
     parser.add_argument("--metrics", help="只读 YOLO results.csv 或 PPO progress.csv")
     parser.add_argument("--sim2real", help="只读仿真和实机对照 JSON")
@@ -59,10 +60,10 @@ def parse(args=None):
     if opts.eval and (opts.can or opts.save_history or any(value is not None for value in (
             opts.ask, opts.robot, opts.snapshot, opts.training, opts.logs, opts.log_file, opts.service,
             opts.telemetry, opts.telemetry_file, opts.topic, opts.provider, opts.model, opts.base_url,
-            opts.metrics, opts.sim2real, opts.mcp, opts.h10))):
+            opts.metrics, opts.sim2real, opts.mcp, opts.h10, opts.project))):
         raise ChatError("--eval 只运行内置样例。检查自己的数据请指定数据源并使用 --stateless --ask。")
     opts.topic = opts.topic or "/imu/data"
-    if any(v is not None and not v.strip() for v in (opts.training, opts.metrics, opts.sim2real, opts.mcp, opts.h10)):
+    if any(v is not None and not v.strip() for v in (opts.training, opts.metrics, opts.sim2real, opts.mcp, opts.h10, opts.project)):
         raise ChatError("数据文件和 MCP 配置路径不能为空。")
     if opts.mcp and opts.key:
         raise ChatError("管理凭据时请不要启用 MCP。")
@@ -77,7 +78,7 @@ def parse(args=None):
         raise ChatError("思考、价格和预算选项需要先用 --live 选择一个 API。")
     test_root = Path(__file__).resolve().parents[1] / "tests"
     for path in (opts.snapshot, opts.training, opts.log_file, opts.telemetry_file, opts.metrics,
-                 opts.sim2real, opts.mcp, opts.h10):
+                 opts.sim2real, opts.mcp, opts.h10, opts.project):
         if not path:
             continue
         try:
@@ -152,7 +153,7 @@ def chat(opts, client, store):
     from .session import Session
     session = Session(client, source=opts.robot, path=opts.snapshot, training=opts.training,
                       metrics=opts.metrics, sim2real=opts.sim2real, mcp=opts.mcp,
-                      sources=opts.sources, h10_root=opts.h10 or local_root(),
+                      sources=opts.sources, h10_root=opts.h10 or local_root(), project_root=opts.project,
                       db=":memory:" if opts.stateless else DEFAULT_DB, save_history=opts.save_history, store=store)
     try:
         if opts.changes and opts.provider != "menu":

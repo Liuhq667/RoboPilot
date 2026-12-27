@@ -15,6 +15,8 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
 COPY robopilot/__init__.py robopilot/__main__.py robopilot/chooser.py \
      robopilot/planning.py robopilot/metrics.py robopilot/sim2real.py robopilot/mcp_bridge.py \
      robopilot/h10.py robopilot/h10_evaluation.py robopilot/h10_search.py robopilot/rl_environment.py \
+     robopilot/rl_signals.py robopilot/project_commands.py robopilot/project_files.py \
+     robopilot/project_scan.py robopilot/project_report.py \
      robopilot/transport.py robopilot/pc_tools.py \
      robopilot/linux_resources.py robopilot/linux_gpu.py robopilot/linux_journal.py robopilot/linux_keyring.py \
      robopilot/catalog.py robopilot/graph.py robopilot/knowledge.py robopilot/memory.py robopilot/model_picker.py \

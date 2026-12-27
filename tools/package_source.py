@@ -32,6 +32,11 @@ robopilot/mcp_bridge.py
 robopilot/metrics.py
 robopilot/h10.py
 robopilot/rl_environment.py
+robopilot/rl_signals.py
+robopilot/project_commands.py
+robopilot/project_files.py
+robopilot/project_scan.py
+robopilot/project_report.py
 robopilot/h10_evaluation.py
 robopilot/h10_search.py
 robopilot/planning.py
@@ -84,6 +89,9 @@ tests/test_mcp_bridge.py
 tests/test_metrics.py
 tests/test_h10.py
 tests/test_rl_environment.py
+tests/test_rl_signals.py
+tests/test_project_files.py
+tests/test_project_scan.py
 tests/test_h10_evaluation.py
 tests/test_h10_search.py
 tests/test_planning.py
@@ -134,6 +142,7 @@ docs/KNOWLEDGE.md
 docs/MCP.md
 docs/METRICS.md
 docs/H10.md
+docs/PROJECTS.md
 docs/SIM2REAL.md
 docs/LOCOMOTION.md
 docs/MODELS.md

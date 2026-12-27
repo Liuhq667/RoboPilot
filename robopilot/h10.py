@@ -12,12 +12,12 @@ CONFIG = Path(__file__).resolve().parents[1] / ".robopilot" / "h10.local"
 MAX_BYTES = 2 * 1024 * 1024
 LAB = Path("hardware/Project/experiments/h10_loop")
 TABLES = {
-    "base": ("平衡基线 · ARS", "training/rounds.csv"),
-    "ars": ("平衡短训 · ARS", "training/rounds.csv"),
-    "stairs": ("台阶 · ARS", "training/rounds.csv"),
-    "50mm": ("高台阶 · ARS", "training/rounds.csv"),
+    "base": ("平衡基线", "training/rounds.csv"),
+    "ars": ("平衡短训", "training/rounds.csv"),
+    "stairs": ("台阶", "training/rounds.csv"),
+    "50mm": ("高台阶", "training/rounds.csv"),
     "cem": ("动作搜索 · CEM", "cem/rounds.csv"),
-    "climb": ("爬升课程 · 差分进化", "climb/rounds.csv"),
+    "climb": ("爬升课程", "climb/rounds.csv"),
     "eval": ("平衡对照", "evaluation/metrics.csv"),
     "confirm": ("独立种子复核", "confirmation/summary.csv"),
     "test": ("台阶测试", "test/summary.csv"),
@@ -27,10 +27,7 @@ TABLES = {
 TRAINING = {"base", "ars", "stairs", "50mm", "cem", "climb"}
 RUN_NAME = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})_([a-z0-9]+)(?:_[\w-]+)?")
 H10_NAME = re.compile(r"(?i)(?<![a-z0-9])(?:evo[\s_-]*bot[\s_-]*)?h[\s_-]*10(?![a-z0-9])")
-RL_NAME = re.compile(r"强化学习|(?<![a-z0-9])(?:rl|mujoco|ars)(?![a-z0-9])", re.I)
 LIMIT = "仿真记录只反映对应工况，不能证明已经收敛或可直接上实机。"
-FRAMEWORK = ("H10 平衡主线用 MuJoCo 仿真，基于 NumPy 实现 ARS 成对随机搜索，LQR 用于对照。"
-             "动作实验还包括 CEM 交叉熵法与爬升课程的差分进化。")
 
 
 def local_root():
@@ -51,16 +48,11 @@ def query(text):
         return rest.strip().lower()
     if op.startswith("/") and op != "/check":
         return None
-    named = bool(H10_NAME.search(text))
-    environment = bool(re.search("环境|依赖|能否运行|能不能运行|安装情况", text))
-    if not named and (not environment or not RL_NAME.search(text)
-                      or re.search(r"什么是|原理|概念|怎么搭建|如何搭建|如何安装|环境设计|PPO|Isaac|Gymnasium|YOLO", text, re.I)):
+    if not H10_NAME.search(text):
         return None
     if re.search(r"不(?:要|需要|用)?(?:读|检查|分析|查|访问|看)|禁止(?:读取|访问|检查)|别查|无需检查", text):
         return "skip"
-    if environment:
-        return "env"
-    for pattern, key in (("框架|什么算法", "framework"), ("列表|有哪些实验", "list"), ("冻结|frozen", "frozen"),
+    for pattern, key in (("列表|有哪些实验", "list"), ("冻结|frozen", "frozen"),
                          ("差分进化|爬升|climb", "climb"), ("cem|交叉熵|跳跃|迈步", "cem"),
                          ("新种子|复核|confirm", "confirm"), ("lqr|对照|平衡评测", "eval"),
                          ("更高|高度测试", "higher"), ("台阶测试", "test"), ("50\\s*(?:mm|毫米)", "50mm"),
@@ -225,15 +217,10 @@ def _select(tables, selector):
 
 
 def inspect(root, selector=""):
-    if selector == "env":
-        from .rl_environment import inspect as inspect_environment
-        return inspect_environment(root)
-    if selector == "framework":
-        return {"来源": "H10 适配说明", "说明": FRAMEWORK}
     if selector == "help":
         return {"来源": "H10 适配说明", "说明": "用 /h10 查看基线和最近一批训练，/h10 list 查看编号，"
                 "/h10 编号 选择记录。指定类型时取该类型最近的表。",
-                "记录": ["/h10 env　检查强化学习环境", "/h10 framework　查看框架说明",
+                "记录": ["/h10 env　检查强化学习环境", "/h10 framework　从项目源码识别框架",
                          *[f"/h10 {key}　{definition[0]}" for key, definition in TABLES.items()]]}
     if not root:
         return {"错误": "尚未配置 H10 项目。启动时请用 --h10 指定本机项目根目录。"}
@@ -256,8 +243,6 @@ def inspect(root, selector=""):
     if not chosen:
         return {"错误": "未找到指定的 H10 记录。请用 /h10 list 查看可用编号。"}
     result = {"来源": "本机 H10 仿真结果", "记录": []}
-    if not selector:
-        result["说明"] = FRAMEWORK
     for table in chosen:
         try:
             lines = _summarize(table)
@@ -270,8 +255,7 @@ def inspect(root, selector=""):
 
 
 def render(result):
-    title = "强化学习环境" if result.get("来源") == "本机强化学习环境" else "EvoBot-H10"
-    lines = [f"### {title} · 仅本地分析"]
+    lines = ["### EvoBot-H10 · 仅本地分析"]
     if "说明" in result:
         lines.append(result["说明"])
     if "错误" in result:

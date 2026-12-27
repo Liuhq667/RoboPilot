@@ -18,6 +18,11 @@
 !robopilot/metrics.py
 !robopilot/h10.py
 !robopilot/rl_environment.py
+!robopilot/rl_signals.py
+!robopilot/project_commands.py
+!robopilot/project_files.py
+!robopilot/project_scan.py
+!robopilot/project_report.py
 !robopilot/h10_evaluation.py
 !robopilot/h10_search.py
 !robopilot/sim2real.py

@@ -82,7 +82,7 @@ def summarize_climb(rows: list[dict[str, str]]) -> list[str]:
             if selected != best and not (selected == index == len(series) - 1 and strict):
                 raise ValueError
         note = "，趋势未知" if not index else ""
-        lines.append(f"攀爬差分进化 {height} mm 已记录 {len(series)} 代，最高验证均分 {peak:.6g}"
+        lines.append(f"攀爬搜索 {height} mm 已记录 {len(series)} 代，最高验证均分 {peak:.6g}"
                      f"（第 {best} 代），选定第 {selected} 代，末代（第 {index} 代）验证均分 {score:.6g}，"
                      f"通过 {passed} 次，其中严格通过 {strict} 次{note}。")
     return lines

@@ -190,13 +190,13 @@ def build_graph(tools, decide, safe, emit, check_cancel=lambda: None, *,
 
 
 def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=lambda: None,
-             *, rounds=0, calls=0, output=4096):
+             *, rounds=0, calls=0, output=4096, system=SYSTEM):
     if any(type(v) is not int or v < 0 for v in (rounds, calls, output)) or output == 0:
         raise ChatError("请检查模型轮次、工具次数和输出限制。")
     limits = (f"本题最多 {rounds} 轮，最后一轮仅总结。" if rounds else "")
     if calls:
         limits += f"本题累计最多 {calls} 次工具调用。"
-    messages = [{"role": "system", "content": SYSTEM + limits}]
+    messages = [{"role": "system", "content": system + limits}]
     messages.extend(history)
     content = question
     if notes:

@@ -10,7 +10,9 @@ LABELS = {
     "diagnose_robot": "检查关节和末端配置", "search_knowledge": "查找排查依据",
     "inspect_training_run": "核对训练与部署摘要", "inspect_metrics": "分析训练曲线",
     "inspect_h10": "本地检查 H10 仿真记录",
-    "inspect_rl_environment": "本地核对强化学习环境和 H10 资源",
+    "inspect_rl_environment": "本地核对强化学习环境和项目依赖",
+    "inspect_project": "从项目入口追踪源码、依赖与算法证据",
+    "inspect_module": "由模型按匿名编号核对模块特征和引用关系",
     "inspect_sim2real": "对比仿真和实机指标", "get_disk_info": "磁盘容量",
     "get_gpu_info": "GPU 和显存", "get_python_env": "当前 Python 环境",
 }

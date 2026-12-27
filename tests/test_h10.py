@@ -34,9 +34,10 @@ class H10Tests(unittest.TestCase):
     def test_baseline_reloads_and_separates_validation_from_training(self):
         s = self.session()
         result = s.ask("/h10")
-        for word in ("ARS", "验证", "第 1 轮", "第 2 轮", "7/7", "1/7", "回落", "35"):
+        for word in ("平衡基线", "验证", "第 1 轮", "第 2 轮", "7/7", "1/7", "回落", "35"):
             self.assertIn(word, result)
         self.assertNotIn("PPO", result)
+        self.assertNotIn("ARS", result)
         self.assertIn("H10", s.ask("/sources"))
         self.assertIn("已取证", s.ask("/plan"))
         self.assertIn("inspect_h10", s.ask("/trace"))
@@ -73,15 +74,20 @@ class H10Tests(unittest.TestCase):
         self.write(motion / "climb/rounds.csv", "generation,h_mm,mean_val,best_gen,passed,strict\n0,29,7,0,0,0\n")
         s = self.session()
         overview = s.ask("/h10")
-        for keyword in ("MuJoCo", "NumPy", "ARS", "跳跃", "差分进化"):
+        for keyword in ("跳跃", "爬升课程"):
             self.assertIn(keyword, overview)
+        self.assertNotIn("MuJoCo", overview)
         latest = s.ask("/h10 latest")
-        self.assertIn("差分进化", latest)
+        self.assertIn("爬升课程", latest)
         self.assertNotIn("平衡基线", latest)
         self.assertIn("跳跃", s.ask("只看 H10 跳跃搜索"))
-        self.assertNotIn("差分进化", s.ask("/evidence"))
+        self.assertNotIn("爬升课程", s.ask("/evidence"))
         with patch.object(h10, "_read", side_effect=AssertionError("不应加载训练表")):
-            self.assertIn("MuJoCo", s.ask("EvoBot-H10 用的是什么强化学习框架"))
+            self.assertIn("未确认", s.ask("EvoBot-H10 用的是什么强化学习框架"))
+            self.write(self.lab / "main.py", "import gymnasium as gym\ngym.make('env')")
+            fresh = s.ask("/h10 framework")
+            self.assertIn("Gymnasium", fresh)
+            self.assertNotIn("MuJoCo", fresh)
             self.assertIn("冻结", s.ask("/h10 help"))
             self.assertIn("未读取", s.ask("不需要读取 H10 的训练数据"))
 

@@ -32,7 +32,9 @@ py -3.14 -m venv .venv
 
 在聊天框输入 `/sources` 查看可用数据源，再输入 `/check 检查系统日志和错误`。用 `/trace` 查看执行步骤，`/evidence` 核对读数，`/exit` 退出。
 
-接入 [EvoBot-H10](docs/H10.md) 后，用 `/h10` 分析训练与评测结果，`/h10 list` 查看实验列表。即使已连接在线模型，这些命令也只在本机处理，结果不发送给服务商。
+用 `/project 项目目录` [从 Python 源码识别强化学习框架](docs/PROJECTS.md)，用 `/project env` 核对依赖。两者仅在本机运行。`/project ai` 可让在线模型复核匿名技术特征，可能计费。
+
+接入 [EvoBot-H10](docs/H10.md) 后，用 `/h10` 在本机分析训练与评测结果，`/h10 list` 查看实验列表。
 
 ## 在线模型（可选）
 

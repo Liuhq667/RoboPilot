@@ -35,6 +35,8 @@ class UbuntuLauncherTests(unittest.TestCase):
 
     def test_no_arguments_open_online_menu(self):
         self.assertEqual(self.launch(), ["--live", "--provider", "menu"])
+        self.assertEqual(self.launch("--project", "/project folder"),
+                         ["--live", "--provider", "menu", "--project", "/project folder"])
 
     def test_explicit_arguments_are_passed_through_unchanged(self):
         for args in (["--eval"], ["--stateless", "--ask", "/check 只看内存"],

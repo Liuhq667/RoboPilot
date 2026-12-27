@@ -8,5 +8,7 @@ fi
 unset PYTHONHOME PYTHONPATH
 if [ "$#" -eq 0 ]; then
     set -- --live --provider menu
+elif [ "$#" -eq 2 ] && [ "$1" = "--project" ]; then
+    set -- --live --provider menu "$@"
 fi
 exec .venv/bin/python -B -X utf8 -m robopilot "$@"
