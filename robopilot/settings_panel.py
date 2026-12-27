@@ -82,6 +82,7 @@ class SettingsPanel(ModalScreen[str | None]):
 
     def on_mount(self):
         self.rounds = self.query_one("#rounds", Number)
+        self.query_one("#settings-save", Button).active_effect_duration = 0
         self.layout_for(self.app.size)
         self.rounds.focus()
         if self.online:

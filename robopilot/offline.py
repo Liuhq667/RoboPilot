@@ -2,7 +2,7 @@ import json
 import re
 
 from .pc_tools import TOOLS as PC_TOOLS
-from .planning import analysis_tasks, balance_steps, balance_task, evidence_gap, is_concept, scope
+from .planning import analysis_tasks, balance_steps, balance_task, evidence_gap, is_concept, scope, training_task
 from .operations import CHECK_TOOLS, LOGS, pc_targets, report as operations_report, targets
 
 
@@ -53,14 +53,20 @@ def _balance_report(data):
 
 
 def _display_fields(data, indent="    "):
-    for label, value in data.items():
+    primary = ("型号", "显示适配器", "系统可见总内存 (GiB)", "当前可用内存 (GiB)",
+               "已使用内存 (GiB)", "内存使用率 (%)", "根文件系统", "剩余空间 (GiB)",
+               "总容量 (GiB)", "Python 版本", "使用 venv")
+    order = [key for key in primary if key in data] + [key for key in data if key not in primary]
+    for label in order:
+        value = data[label]
         if isinstance(value, dict):
             yield indent + label
             yield from _display_fields(value, indent + "  ")
         elif isinstance(value, list):
-            for item in value:
+            for index, item in enumerate(value, 1):
                 if isinstance(item, dict):
-                    yield indent + "    ".join(_display_fields(item, ""))
+                    yield f"{indent}{label} {index}"
+                    yield from _display_fields(item, indent + "  ")
                 else:
                     yield f"{indent}{label}  {item}"
         else:
@@ -78,8 +84,13 @@ def _pc_summary(results, yolo):
     if yolo:
         title = "### YOLO 训练准备检查"
         torch = results.get("get_python_env", {}).get("当前环境包版本", {}).get("torch")
+        cuda = results.get("get_gpu_info", {}).get("PyTorch CUDA 可用")
         if torch == "未在当前环境找到":
-            title += "\n\n当前解释器未找到 torch。先核对训练环境与助手环境是否一致。"
+            title += "\n\n当前解释器未找到 torch。此环境尚未具备基于 PyTorch 的 YOLO 训练条件。请核对训练环境与助手环境是否一致。"
+        elif cuda is False:
+            title += "\n\n此环境的 PyTorch 无法使用 CUDA。"
+        elif cuda is True:
+            title += "\n\nPyTorch 可见 CUDA 设备，能否容纳目标模型还取决于分辨率和批大小。"
         else:
             title += "\n\n需要在目标环境验证 PyTorch 与 CUDA 是否可用。"
         title += " 此处没有运行训练。先用少量样本测峰值显存和吞吐量。"
@@ -146,7 +157,7 @@ def respond(request):
             return calls
         return _answer(operations_report(results))
 
-    if re.search(r"轮腿|强化学习|模仿学习|策略部署|训练日志|训练摘要|示教|\b(rl|il|ppo|mujoco)\b", q):
+    if training_task(q):
         if calls := choose("inspect_training_run", skill="locomotion"):
             return calls
         report = results.get("inspect_training_run", {"错误": "未取得训练摘要。"})

@@ -11,6 +11,8 @@ import struct
 import subprocess
 import sys
 
+from . import linux_resources
+
 if sys.platform == "win32":
     import winreg
     _kernel = ct.windll.kernel32
@@ -25,14 +27,15 @@ def _gib(byte_count):
 def _linux_text(path):
     try:
         with Path(path).open("rb") as stream:
-            return stream.read(128 * 1024).decode("ascii", errors="replace").strip()
+            return stream.read(128 * 1024).decode("utf-8", errors="replace").strip()
     except OSError:
         return ""
 
 
 def _linux_cpu():
     fields = {}
-    for line in _linux_text("/proc/cpuinfo").splitlines():
+    cpuinfo = _linux_text("/proc/cpuinfo")
+    for line in cpuinfo.splitlines():
         name, _, value = line.partition(":")
         value = value.strip()
         if name.strip() in ("model name", "Model", "Processor") and re.fullmatch(
@@ -42,25 +45,13 @@ def _linux_cpu():
         "型号": fields.get("model name") or fields.get("Processor"),
         "板卡型号": fields.get("Model"),
         "架构": platform.machine() or None,
-        "物理核心数": None,
-        "逻辑处理器数": os.cpu_count(),
-        "说明": "逻辑处理器数来自运行环境，不据此推测物理核心数。",
+        **linux_resources.cpu_stats(_linux_text, cpuinfo, os.cpu_count()),
     }
 
 
 def get_cpu_temperature():
-    values = []
     if sys.platform == "linux":
-        for i in range(32):
-            zone = f"/sys/class/thermal/thermal_zone{i}"
-            kind = _linux_text(zone + "/type").lower()
-            if not re.fullmatch(r"cpu[-_]?\d*(?:[-_]?therm(?:al)?)?|x86_pkg_temp", kind):
-                continue
-            raw = _linux_text(zone + "/temp")
-            if re.fullmatch(r"-?\d{1,6}", raw) and -40000 <= int(raw) <= 150000:
-                values.append(int(raw) / 1000)
-    if values:
-        return {"CPU 温度 (°C)": max(values), "说明": "Linux CPU 温区最高读数，单次采样。"}
+        return linux_resources.temperature(_linux_text)
     return {"CPU 温度 (°C)": None, "说明": "未取得可识别的 Linux CPU 温区读数。"}
 
 
@@ -156,8 +147,11 @@ def _nvidia_cards():
 
 
 def get_gpu_info():
+    if not _kernel and sys.platform == "linux":
+        from . import linux_gpu
+        return linux_gpu.get_gpu_info()
     if not _kernel:
-        return {"说明": "当前仅支持 Windows 显卡检测。"}
+        return {"说明": "当前仅支持 Linux 和 Windows 显卡检测。"}
     names = _display_names()
     cards = _nvidia_cards()
     info = {"显示适配器": names or None, "NVIDIA 显卡": cards or None}
@@ -176,13 +170,7 @@ class _Memory(ct.Structure):
 
 def get_memory_info():
     if not _kernel and sys.platform == "linux":
-        entries = re.findall(r"^(MemTotal|MemAvailable):\s+(\d{1,16}) kB$",
-                             _linux_text("/proc/meminfo"), re.MULTILINE)
-        sizes = {k: _gib(int(v) * 1024) for k, v in entries}
-        return {"已安装内存 (GiB)": None,
-                "系统可见总内存 (GiB)": sizes.get("MemTotal"),
-                "当前可用内存 (GiB)": sizes.get("MemAvailable"),
-                "说明": "Linux 内核可见值，可用量为估算值。容器内可能另有限额。"}
+        return linux_resources.memory(_linux_text)
     status = _Memory()
     status.size = ct.sizeof(status)
     if not _kernel or not _kernel.GlobalMemoryStatusEx(ct.byref(status)):
@@ -198,12 +186,7 @@ def get_memory_info():
 
 def get_disk_info():
     if not _kernel and sys.platform == "linux":
-        try:
-            usage = shutil.disk_usage("/")
-        except OSError:
-            return {"说明": "无法读取 Linux 根文件系统容量。"}
-        return {"根文件系统": {"总容量 (GiB)": _gib(usage.total), "剩余空间 (GiB)": _gib(usage.free)},
-                "说明": "仅统计当前 Linux 根文件系统。"}
+        return linux_resources.disks(_linux_text)
     if not _kernel:
         return {"说明": "当前仅支持 Windows 固定盘检测。"}
     drives = []
@@ -236,9 +219,9 @@ def get_python_env():
 
 
 TOOLS = {
-    "get_cpu_info": (get_cpu_info, "查询 CPU 型号、物理核心和逻辑处理器数量"),
-    "get_gpu_info": (get_gpu_info, "查询显示适配器、NVIDIA 驱动及总显存和空闲显存"),
-    "get_memory_info": (get_memory_info, "查询内存安装量、系统可见总量和当前可用量，区别于显存"),
-    "get_disk_info": (get_disk_info, "查询本地固定盘的总容量和剩余空间"),
+    "get_cpu_info": (get_cpu_info, "查询 CPU 型号、核心数及 Linux CPU 使用率、系统负载"),
+    "get_gpu_info": (get_gpu_info, "查询显卡、驱动与显存，Linux 上检查 GPU 温度、利用率与 CUDA 可用性"),
+    "get_memory_info": (get_memory_info, "查询系统内存总量、可用量及 Linux 使用率、Swap 与 cgroup 限制，区别于显存"),
+    "get_disk_info": (get_disk_info, "查询本地磁盘的容量和剩余空间，以及 Linux 分区使用率和 inode 告警"),
     "get_python_env": (get_python_env, "查询运行本程序的 Python、虚拟环境和常用深度学习包版本"),
 }

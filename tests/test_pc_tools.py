@@ -67,8 +67,8 @@ class PCToolTests(unittest.TestCase):
         self.assertEqual(volumes[0]["剩余空间 (GiB)"], 2)
         self.assertIsNone(volumes[1]["总容量 (GiB)"])
 
-    def test_no_windows_apis(self):
-        with patch.object(pc, "_kernel", None):
+    def test_unknown_platform_without_windows_apis(self):
+        with patch.object(pc, "_kernel", None), patch.object(pc.sys, "platform", "other"):
             self.assertIsNone(pc.get_cpu_info()["物理核心数"])
             for tool in (pc.get_disk_info, pc.get_memory_info, pc.get_gpu_info):
                 self.assertIn("说明", tool())

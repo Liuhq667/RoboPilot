@@ -1,4 +1,5 @@
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -24,7 +25,7 @@ class OperationsTests(unittest.TestCase):
         }))
         self.enterContext(patch("robopilot.pc_tools.get_cpu_temperature", return_value={"CPU 温度 (°C)": None}))
         self.windows = self.enterContext(patch("robopilot.system_tools._windows_events", side_effect=AssertionError))
-        self.journal = self.enterContext(patch("robopilot.system_tools._run", side_effect=AssertionError))
+        self.journal = self.enterContext(patch("robopilot.linux_journal._run", side_effect=AssertionError))
 
     def session(self, *args, live=False):
         opts = parse(list(args))
@@ -102,9 +103,10 @@ class OperationsTests(unittest.TestCase):
         host = {"get_cpu_info", "get_memory_info", "get_gpu_info", "get_python_env", "get_disk_info",
                 "get_skill", "search_knowledge", "get_cpu_temperature", "get_serial_status",
                 "get_error_logs", "get_system_logs"}
-        self.assertEqual(set(s._tools()), host)
+        extra = {"get_oom_logs", "get_kernel_logs", "get_boot_logs"}
+        self.assertEqual(set(s._tools()), host | (extra if sys.platform == "linux" else set()))
         configured = {"inspect_training_run", "inspect_metrics", "inspect_sim2real", "diagnose_robot",
-                      "read_robot_status", *DIAGNOSTICS} - {"get_can_status"}
+                      "read_robot_status", *DIAGNOSTICS} - {"get_can_status"} - extra
         self.assertEqual(set(self.fixture()._tools()), host | configured)
         self.assertIn("get_error_logs", s.ask("/skill operations"))
         self.assertIn("串口", s.ask("/search USB 串口断连"))

@@ -20,6 +20,7 @@ requirements.txt
 RoboPilot-Online.cmd
 RoboPilot.cmd
 robopilot-pi.sh
+robopilot-ubuntu.sh
 robopilot/__init__.py
 robopilot/__main__.py
 robopilot/catalog.py
@@ -37,6 +38,9 @@ robopilot/offline.py
 robopilot/openai_responses.py
 robopilot/operations.py
 robopilot/pc_tools.py
+robopilot/linux_gpu.py
+robopilot/linux_journal.py
+robopilot/linux_resources.py
 robopilot/pricing.py
 robopilot/privacy.py
 robopilot/profiles.py
@@ -55,6 +59,12 @@ robopilot/ui.py
 robopilot/ui.tcss
 tests/__init__.py
 tests/evaluation.py
+tests/ubuntu_eval.py
+tests/test_ubuntu_eval.py
+tests/test_linux_resources.py
+tests/test_linux_gpu.py
+tests/test_linux_journal.py
+tests/test_ubuntu_routes.py
 tests/support.py
 tests/test_real_environment.py
 tests/test_package_source.py

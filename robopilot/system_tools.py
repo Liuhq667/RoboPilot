@@ -10,6 +10,7 @@ import subprocess
 import sys
 from threading import Lock
 
+from . import linux_journal
 from .privacy import safe_text
 
 
@@ -78,10 +79,9 @@ RULES = [
      "核对 IMU 采样间隔、时间戳和异常值出现时间。"),
     ("服务启动失败", r"failed to start|start request repeated too quickly|服务启动失败",
      "核对服务状态、退出原因和更早的依赖错误。"),
+    *linux_journal.RULES,
     ("服务异常退出", r"main process exited|failed with result|服务异常退出",
      "核对退出状态及上一次启动记录。"),
-    ("内存压力", r"out of memory|oom[- ]kill|内存不足|内存溢出",
-     "比较当时的内存记录和 OOM 日志，当前余量不能还原故障现场。"),
     ("磁盘空间不足", r"no space left|enospc|磁盘空间不足",
      "核对故障时目标文件系统的剩余空间与 inode。"),
     ("权限不足", r"permission denied|permissionerror|access denied|eacces|拒绝访问|权限不足",
@@ -94,7 +94,8 @@ RULES = [
      "核对同一时段的连接状态和请求响应间隔。"),
 ]
 PATTERNS = [(name, re.compile(pattern, re.I)) for name, pattern, _ in RULES]
-ADVICE = {name: advice for name, _, advice in RULES}
+SUBJECTS = [(name, re.compile(pattern, re.I)) for name, pattern, _ in linux_journal.SUBJECTS]
+ADVICE = {name: advice for name, _, advice in RULES + linux_journal.SUBJECTS}
 ADVICE["未分类"] = "请在本地按时间核对原始记录，当前摘要无法识别原因。"
 ADVICE.update({
     "内核电源事件": "核对重启、休眠与供电记录，单凭事件不能确定掉电原因。",
@@ -159,17 +160,6 @@ def _tail(path):
     return raw.decode("utf-8-sig", errors="replace")
 
 
-def _run(args):
-    if sys.platform != "linux":
-        raise OSError
-    result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, check=True, timeout=4,
-                            env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
-    if len(result.stdout) > 1024 * 1024:
-        raise ValueError
-    return result.stdout.decode("utf-8", errors="replace")
-
-
 def _windows_system_dir():
     buf = ctypes.create_unicode_buffer(1024)
     if not 0 < ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf)) < len(buf):
@@ -228,21 +218,22 @@ def _timestamp(value):
 
 
 def _event(line):
+    row = line if isinstance(line, dict) else None
     text, stamp, priority = line, _timestamp(line), ""
-    if line.startswith("{"):
+    if isinstance(line, str) and line.startswith("{"):
         try:
             row = json.loads(line)
         except (ValueError, RecursionError):
-            row = None
-        if isinstance(row, dict):
-            text = row.get("MESSAGE", row.get("message", ""))
-            text = text if isinstance(text, str) else ""
-            value = row.get("PRIORITY", row.get("level", ""))
-            priority = str(value).lower() if type(value) in (str, int) else ""
-            stamp = _timestamp(row.get("timestamp"))
-            usec = row.get("__REALTIME_TIMESTAMP")
-            if isinstance(usec, str) and re.fullmatch(r"[0-9]{1,16}", usec):
-                stamp = datetime.fromtimestamp(int(usec) // 1_000_000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            pass
+    if isinstance(row, dict):
+        text = row.get("MESSAGE", row.get("message", ""))
+        text = text if isinstance(text, str) else ""
+        value = row.get("PRIORITY", row.get("level", ""))
+        priority = str(value).lower() if type(value) in (str, int) else ""
+        stamp = _timestamp(row.get("timestamp"))
+        usec = row.get("__REALTIME_TIMESTAMP")
+        if isinstance(usec, str) and re.fullmatch(r"[0-9]{1,16}", usec):
+            stamp = datetime.fromtimestamp(int(usec) // 1_000_000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     text = text[:4096]
     kind = next((label for label, pattern in PATTERNS if pattern.search(text)), "未分类")
@@ -259,25 +250,36 @@ def _event(line):
         level = "异常线索"
     else:
         level = "其他"
+    if kind == "未分类" and level in ("警告", "错误"):
+        kind = next((label for label, pattern in SUBJECTS if pattern.search(text)), kind)
     return {"时间": stamp, "级别": level, "类型": kind, "代码": code[0] if code else None}
 
 
-def _service(text):
-    fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+def _service(fields):
+    if not fields.keys() & {"LoadState", "ActiveState"}:
+        raise ValueError
     status = {"active": "活动", "failed": "失败", "inactive": "未运行",
               "activating": "启动中", "deactivating": "停止中", "reloading": "重新加载中"}
     state = status.get(fields.get("ActiveState"), "未知")
-    if fields.get("LoadState") == "not-found":
-        return {"状态": "未找到服务"}
-    if state == "活动" and fields.get("SubState") == "running":
-        state = "运行中"
-    data = {"状态": state}
+    load = fields.get("LoadState")
+    if load == "not-found":
+        return {"状态": "未找到服务", "是否存在": "否"}
+    if state == "活动":
+        state = {"running": "运行中", "exited": "活动（主进程已退出）"}.get(fields.get("SubState"), state)
+    data = {"状态": state, "是否存在": "是" if load in ("loaded", "masked") else "未知"}
+    if load == "masked":
+        data["加载状态"] = "已屏蔽"
     result = fields.get("Result")
-    if result in ("exit-code", "timeout", "signal", "watchdog", "oom-kill", "start-limit-hit", "core-dump"):
+    reason = fields.get("ExecMainCode")
+    if result in ("exit-code", "timeout", "signal", "watchdog", "oom-kill", "start-limit-hit", "core-dump",
+                  "resources", "protocol") or (result == "success" and reason == "1"):
         data["最近结果"] = result
     code = fields.get("ExecMainStatus", "")
-    if result == "exit-code" and re.fullmatch(r"[0-9]{1,3}", code) and int(code) <= 255:
-        data["退出码"] = int(code)
+    if re.fullmatch(r"[0-9]{1,3}", code) and int(code) <= 255:
+        if reason == "1" or (reason is None and result == "exit-code"):
+            data["退出码"] = int(code)
+        elif reason in ("2", "3") and 0 < int(code) <= 64:
+            data["终止信号"] = int(code)
     return data
 
 
@@ -296,6 +298,9 @@ class SystemTools:
         self._failure = None
         self._sampled = None
         self._status = None
+        self._focus = None
+        self._readers = {}
+        self._note = ""
 
     def _load(self):
         if self.source == "host":
@@ -303,17 +308,9 @@ class SystemTools:
                 self._scope = f"Windows System · 最近 24 小时可见的严重、错误和警告，最多 {MAX_LINES} 条"
                 self._order = "时间升序"
                 return _windows_events()
-            if self.service:
-                self._scope = f"所选服务最近可见记录，最多 {MAX_LINES} 条"
-                selection = [f"--unit={self.service}"]
-            else:
-                self._scope = f"最近 24 小时可见的警告及更高级别事件，最多 {MAX_LINES} 条"
-                selection = ["--since=-24h", "--priority=warning"]
-            raw = _run(["/usr/bin/journalctl", "--no-pager", "--quiet", *selection,
-                        f"--lines={MAX_LINES}", "--output=json", "--output-fields=PRIORITY,MESSAGE"])
+            lines, self._scope, self._note = linux_journal.read_journal(self.service, self._focus, MAX_LINES)
         else:
-            raw = _tail(self.path)
-        lines = [line for line in raw.splitlines() if line.strip()][-MAX_LINES:]
+            lines = [line for line in _tail(self.path).splitlines() if line.strip()][-MAX_LINES:]
         events = [_event(line) for line in lines]
         stamps = [e["时间"] for e in events]
         if (events and all(stamp and TIME.match(stamp) for stamp in stamps)
@@ -336,7 +333,12 @@ class SystemTools:
         except subprocess.TimeoutExpired:
             self._failure = "读取系统日志超时，未获得结果。"
         except PermissionError:
-            self._failure = "没有读取日志的权限。"
+            self._failure = "没有足够的权限读取目标日志。"
+        except FileNotFoundError:
+            self._failure = ("当前环境缺少 journalctl，无法读取 Linux 系统日志。"
+                             if self.source == "host" and sys.platform == "linux" else "未找到日志文件或查询工具。")
+        except linux_journal.QueryError as error:
+            self._failure = str(error)
         except subprocess.CalledProcessError as error:
             if sys.platform == "win32" and error.returncode == 5:
                 self._failure = "没有读取 Windows System 通道的权限。"
@@ -356,10 +358,19 @@ class SystemTools:
         if self._failure:
             data["错误"] = self._failure
             return data
-        if not events:
-            data["状态"] = "当前范围内未检出可见记录，不能据此判断系统正常。"
-        elif len(events) == MAX_LINES:
-            data["状态"] = "已达采样上限，计数仅代表最近的样本。"
+        status = self._note
+        if self._focus == "oom":
+            data["OOM线索数"] = len(events)
+            status += ("有 OOM 相关记录，条数不代表独立事故数。" if events
+                       else "当前可见范围未发现匹配的 OOM 记录，无法排除其他时段或不可见记录。")
+        elif not events:
+            status += "当前范围内未检出可见记录，不能据此判断系统正常。"
+        elif not self._note and all(event["级别"] == "其他" for event in events):
+            status += "本次可见样本未发现异常线索，不能据此判断系统正常。"
+        if len(events) == MAX_LINES:
+            status += "已达采样上限，计数仅代表最近的样本。"
+        if status:
+            data["状态"] = status
         data.update({"范围": self._scope,
                      "顺序": self._order, "记录数": len(events), "警告数": sum(e["级别"] == "警告" for e in events),
                      "错误数": sum(e["级别"] == "错误" for e in events),
@@ -396,6 +407,28 @@ class SystemTools:
     def get_error_logs(self):
         return self._summary(True)
 
+    def _focused_logs(self, focus):
+        if self.source != "host" or sys.platform != "linux":
+            return {"来源": SOURCES[self.source], "错误": "专项日志查询仅支持 Linux 主机 journal。"}
+        if self.service and focus != "oom":
+            return {"来源": SOURCES[self.source], "错误": "已指定服务，未扩大查询范围。"}
+        with self._lock:
+            if focus not in self._readers:
+                reader = SystemTools(service=self.service)
+                reader._focus = focus
+                self._readers[focus] = reader
+            reader = self._readers[focus]
+        return reader.get_error_logs()
+
+    def get_oom_logs(self):
+        return self._focused_logs("oom")
+
+    def get_kernel_logs(self):
+        return self._focused_logs("kernel")
+
+    def get_boot_logs(self):
+        return self._focused_logs("boot")
+
     def get_service_status(self):
         with self._lock:
             if self._status is None:
@@ -407,9 +440,15 @@ class SystemTools:
                     status = {"状态": "未知", "错误": "未指定目标服务。请使用 --service 指定服务名。"}
                 else:
                     try:
-                        props = "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus"
-                        status = _service(_run(["/usr/bin/systemctl", "--no-pager", "--no-ask-password",
-                                                "show", props, "--", self.service]))
+                        status = _service(linux_journal.service_properties(self.service))
+                    except PermissionError:
+                        status = {"状态": "未知", "错误": "没有查询目标服务的权限。"}
+                    except FileNotFoundError:
+                        status = {"状态": "未知", "错误": "当前环境缺少 systemctl。"}
+                    except subprocess.TimeoutExpired:
+                        status = {"状态": "未知", "错误": "服务状态查询超时。"}
+                    except linux_journal.QueryError as error:
+                        status = {"状态": "未知", "错误": str(error)}
                     except (ValueError, OSError, subprocess.SubprocessError):
                         status = {"状态": "未知", "错误": "未获得 Linux systemd 服务状态。"}
                 self._status = {"来源": SOURCES[self.source], **status}

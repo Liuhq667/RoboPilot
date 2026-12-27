@@ -10,8 +10,8 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 class FixtureSession(Session):
-    def _tools(self):
-        tools = super()._tools()
+    def _tools(self, question=""):
+        tools = super()._tools(question)
         if self.sim2real == FIXTURES / "sim2real.json":
             tools["inspect_sim2real"].run = partial(inspect_sim2real, self.sim2real)
         return tools

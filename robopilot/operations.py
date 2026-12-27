@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import sys
 
@@ -50,11 +50,23 @@ class Sources:
             "CAN 检查　" + ("Linux can0 被动监听" if self.can and sys.platform == "linux" else "未启用"),
         ]
 
+    def for_question(self, question):
+        if self.logs != "host" or sys.platform != "linux" or ".service" not in question.casefold():
+            return self
+        units = re.findall(r"(?<![A-Za-z0-9_./@*?-])([A-Za-z0-9][A-Za-z0-9_.@-]*\.service)(?![A-Za-z0-9_./@*?-])", question)
+        if (len(units) != question.casefold().count(".service") or len(set(units)) != 1
+                or self.service and self.service != units[0]):
+            raise ValueError("请指定单个有效的服务名，且与启动时的 --service 一致。")
+        return replace(self, service=units[0])
+
     def functions(self):
         yield "get_cpu_temperature", _temperature, "CPU 温度 · 仅运行助手的主机"
         if self.logs == "file" or (self.logs == "host" and sys.platform in system_tools.HOSTS):
             logs = system_tools.SystemTools(self.logs, path=self.log_file, service=self.service)
             for name, desc in LOGS.items():
+                if name in JOURNAL and (self.logs != "host" or sys.platform != "linux"
+                                        or self.service and name != "get_oom_logs"):
+                    continue
                 if name == "get_service_status" and self.logs != "file" and not (self.service and sys.platform == "linux"):
                     continue
                 yield name, getattr(logs, name), desc + " · " + LOG_SOURCES[self.logs]
@@ -78,7 +90,13 @@ def _temperature():
     return result
 
 
+JOURNAL = {
+    "get_oom_logs": "Linux 内存不足与 OOM 日志",
+    "get_kernel_logs": "Linux 内核日志",
+    "get_boot_logs": "Linux 本次启动日志",
+}
 LOGS = {
+    **JOURNAL,
     "get_service_status": "服务状态",
     "get_system_logs": "系统日志摘要",
     "get_error_logs": "日志错误分类与排查建议",
@@ -101,33 +119,56 @@ CHECK_TOOLS = (*HOST, "get_error_logs")
 CHECK_PROMPT = "运维体检"
 
 
+PC_TOPICS = {
+    "get_cpu_info": r"cpu|处理器|系统负载|load average",
+    "get_gpu_info": "显卡|gpu|显存|cuda|nvidia|集显|独显",
+    "get_memory_info": r"内存(?!不足日志|耗尽日志)|(?<![a-z])ram(?![a-z])|swap|交换空间|交换分区|cgroup",
+    "get_disk_info": "磁盘|硬盘|[a-z] ?盘|剩余空间|挂载|数据盘|inode",
+    "get_python_env": "python|torch|(?<!cuda)环境",
+}
+
+
 def pc_targets(q):
-    topics = {"get_cpu_info": "cpu|处理器", "get_gpu_info": "显卡|gpu|显存",
-              "get_memory_info": r"内存|\bram\b", "get_disk_info": "磁盘|硬盘|[a-z] ?盘|剩余空间",
-              "get_python_env": "环境|python|torch"}
-    selected = [name for name, pattern in topics.items() if re.search(pattern, q)]
+    selected = [name for name, pattern in PC_TOPICS.items() if re.search(pattern, q)]
     if not selected and re.search("电脑|计算机|本机|硬件|主机配置", q):
         return list(pc_tools.TOOLS)
     return selected
 
 
+def journal_targets(q):
+    selected = []
+    if not re.search("训练|显存|cuda|gpu", q) and re.search(
+            r"(?<![a-z])oom(?![a-z])|out of memory|内存不足(?:日志|事件)|内存耗尽", q):
+        selected.append("get_oom_logs")
+    if re.search("内核日志|内核报错|内核错误|kernel log", q):
+        selected.append("get_kernel_logs")
+    if not re.search(r"服务|\.service", q) and re.search(r"(?:启动|开机|引导).{0,8}(?:日志|异常|错误|报错|失败)|boot log", q):
+        selected.append("get_boot_logs")
+    return selected
+
+
 def targets(q):
-    q = q.casefold()
+    q = re.sub(r"[a-z0-9_.@-]+\.service", "指定服务状态", q.casefold())
     if re.search("整机体检|运维体检|整机巡检|全面巡检|全套检查|系统体检", q):
         return list(CHECK_TOOLS)
     if "训练日志" in q or "训练摘要" in q:
         return []
     ros = bool(re.search(r"(?<![a-z])ros(?:\s*2|out)?(?![a-z])", q))
-    selected = []
-    if (not ros and re.search(r"日志|系统事件|事件查看器|journal", q)) or re.search(r"windows.{0,5}(日志|事件)", q):
+    selected = [] if ros else journal_targets(q)
+    focused = bool(selected)
+    faults = not ros and "串口" not in q and re.search(
+        r"(?:usb|驱动|网络|磁盘|硬盘|权限|服务.{0,6}启动).{0,6}(?:异常|错误|失败|故障|报错|问题)", q)
+    if not focused and not faults and ((not ros and re.search(r"日志|系统事件|事件查看器|journal", q))
+                                       or re.search(r"windows.{0,5}(日志|事件)", q)):
         selected.append("get_system_logs")
     component = ros or re.search("电机|轮速|编码器|imu|串口|机器人|关节|显卡|cuda|python", q)
     host_failure = re.search(r"蓝屏|死机|异常重启|意外关机|(?:电脑|系统|主机|windows).{0,5}故障", q)
-    if (host_failure or re.search("报错|错误|异常日志|error|警告|严重事件", q)) and "训练" not in q and (selected or not component):
+    error = host_failure or re.search("报错|错误|异常日志|error|警告|严重事件", q)
+    if not focused and "训练" not in q and (faults or error and (selected or not component)):
         selected.append("get_error_logs")
     if re.search(r"服务状态|服务运行|服务正常|服务检查|检查服务|服务是否|systemd|systemctl|\.service", q):
         selected.append("get_service_status")
-    if re.search("串口|usb|uart", q):
+    if re.search("串口|uart", q) or "usb" in q and not (faults or selected):
         selected.append("get_serial_status")
     if re.search("电机|左轮|右轮|轮速|编码器", q):
         selected.append("get_motor_status")
@@ -144,17 +185,14 @@ def targets(q):
             selected.extend(("get_ros2_nodes", "get_ros2_logs", "get_topic_frequency"))
     if re.search(r"(?<![a-z])(?:socket)?can(?![a-z]|\s+(?:you|i|we|it)\b)|总线监听", q):
         selected.append("get_can_status")
-    if re.search("温度|温区|过热|主机体检", q):
+    if (re.search("温度|温区|过热|主机体检", q)
+            and (not re.search(PC_TOPICS["get_gpu_info"], q) or re.search("cpu|处理器", q))):
         selected.append("get_cpu_temperature")
     if selected:
-        if re.search(r"主机体检|(?:cpu|处理器)(?!\s*(?:的)?温度)", q):
-            selected.append("get_cpu_info")
-        if "内存" in q or "主机体检" in q:
-            selected.append("get_memory_info")
-        for name, pattern in (("get_disk_info", "硬盘|磁盘|[a-z] ?盘|剩余空间"),
-                              ("get_gpu_info", "gpu|显卡|显存"), ("get_python_env", "python|torch")):
-            if re.search(pattern, q):
-                selected.append(name)
+        if "主机体检" in q:
+            q += " cpu 内存"
+        resources = re.sub(r"(?:cpu|处理器)\s*的?温度|内存不足|内存耗尽|环境", "", q)
+        selected.extend(name for name, pattern in PC_TOPICS.items() if re.search(pattern, resources))
     return selected
 
 
@@ -169,7 +207,8 @@ def _brief(value):
 def report(data):
     whole = data.keys() >= set(CHECK_TOOLS)
     lines = ["### " + ("RoboPilot · 运维体检" if whole else "专项检查")]
-    classes = data.get("get_error_logs", {}).get("分类", [])
+    classes = [item for name, result in data.items() if name == "get_error_logs" or name in JOURNAL
+               for item in result.get("分类", [])]
     if whole:
         sources = dict.fromkeys(r.get("来源", "未知") for n, r in data.items()
                                 if n not in HOST and n != "get_can_status")

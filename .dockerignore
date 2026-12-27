@@ -1,6 +1,9 @@
 **
 !requirements.txt
 !robopilot/pc_tools.py
+!robopilot/linux_gpu.py
+!robopilot/linux_journal.py
+!robopilot/linux_resources.py
 !robopilot/transport.py
 !robopilot/__init__.py
 !robopilot/__main__.py

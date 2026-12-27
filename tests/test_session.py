@@ -129,7 +129,7 @@ class SessionTests(unittest.TestCase):
     def test_offline_evaluation_and_actual_yolo_flow(self):
         lines = []
         with patch("robopilot.system_tools._windows_events", side_effect=AssertionError) as windows, \
-                patch("robopilot.system_tools._run", side_effect=AssertionError) as journal, \
+                patch("robopilot.linux_journal._run", side_effect=AssertionError) as journal, \
                 patch("robopilot.ros_read.sample", side_effect=AssertionError) as ros, \
                 patch("robopilot.telemetry._host_serial", side_effect=AssertionError) as serial:
             self.assertTrue(evaluate(lines.append), lines)

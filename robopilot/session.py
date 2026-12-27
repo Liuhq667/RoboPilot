@@ -153,8 +153,9 @@ class Session:
     def source_label(self):
         return self.sources.label
 
-    def _tools(self):
-        return registry(Robot(self.source, path=self.path), self.training, sources=self.sources,
+    def _tools(self, question=""):
+        allowed, _ = planning.scope(question, fold=False)
+        return registry(Robot(self.source, path=self.path), self.training, sources=self.sources.for_question(allowed),
                         metrics=self.metrics, sim2real=self.sim2real) | self.mcp_tools
 
     def model_choices(self):
@@ -258,7 +259,10 @@ class Session:
                              f"MCP　已启用 {len(self.mcp_tools)} 个工具"])
         if op == "/plan":
             if value:
-                tools = planning.restrict(value, self._tools())
+                try:
+                    tools = planning.restrict(value, self._tools(value))
+                except ValueError as error:
+                    return str(error)
                 return planning.describe(planning.review(value, {}, tools), preview=True)
             if not self.last:
                 return "尚未执行任务。用 /plan 加问题预览，无需联网。"
@@ -389,8 +393,11 @@ class Session:
             if not text:
                 return "本题未联网。用 /check 加问题进行本机检查。"
             trace("本地模式 · 本题不调用模型")
-        tools = planning.restrict(text, self._tools())
-        missing, stop = planning.missing_inputs(text, tools)
+        try:
+            tools = planning.restrict(text, self._tools(text))
+            missing, stop = planning.missing_inputs(text, tools)
+        except ValueError as error:
+            tools, missing, stop = {}, str(error), True
         if stop:
             self.last = {"rounds": 0, "calls": 0, "evidence": {}, "online": False,
                          "checklist": planning.review(text, {}, tools), "answer": missing}
