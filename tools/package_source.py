@@ -131,6 +131,7 @@ docs/SYSTEM.md
 docs/TELEMETRY.md
 docs/TESTING.md
 docs/USAGE.md
+docs/UBUNTU_VALIDATION.md
 docs/WALKTHROUGH.md
 docs/chooser.svg
 docs/home.svg

@@ -1,5 +1,11 @@
 # RoboPilot · 启动、验证与部署
 
+## Ubuntu 启动
+
+在项目目录运行 `./robopilot-ubuntu.sh` 打开本地聊天。初次部署见[快速开始](../README.md#快速开始)，验收与限制见[实测报告](UBUNTU_VALIDATION.md)。默认不向模型服务发送内容。
+
+需要在线时，先确认所选服务商、价格和月预算。本人在交互终端运行 `./robopilot-ubuntu.sh --live --provider deepseek` 等命令。仅在隐藏提示中输入本人的密钥，或使用已配置的对应环境变量。不要在提问、参数、脚本或普通文件中填写密钥。当前 Linux 版本不支持 Windows 凭据管理器，也尚未接入 Secret Service。
+
 ## Windows 启动
 
 首次解压或克隆项目时，请先按[快速开始](../README.md#快速开始)创建虚拟环境、安装依赖。

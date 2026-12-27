@@ -4,6 +4,31 @@
 
 ## 快速开始
 
+### Ubuntu 24.04
+
+已在项目根目录配置好环境时，运行 `./robopilot-ubuntu.sh` 即可进入本地聊天。若解压工具丢失了执行权限，可用 `sh robopilot-ubuntu.sh`。首次部署需 Python 3.12、venv 和可访问的 Python 包源。以下命令适用于新检出的项目。
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -I -m pip install --only-binary=:all: -r requirements.txt
+.venv/bin/python -I -m pip check
+./robopilot-ubuntu.sh --stateless --ask '只检查内存，不要检查其他设备'
+./robopilot-ubuntu.sh
+```
+
+在聊天中输入 `/sources` 查看数据源。输入 `/check 检查系统最近有没有报错`，再用 `/trace` 查看调用顺序、`/evidence` 核对分类和时间范围。`/exit` 退出。也可在终端使用以下命令。
+
+```bash
+./robopilot-ubuntu.sh --plain
+./robopilot-ubuntu.sh --stateless --ask '检查我的显卡和显存'
+./robopilot-ubuntu.sh --stateless --ask '系统有没有出现过 OOM'
+./robopilot-ubuntu.sh --stateless --ask '只看 CPU 温度'
+```
+
+无密钥时可使用全部本地检查。Linux 的 API 连接暂用环境变量或交互式隐藏输入，默认不访问云端。启动脚本只在子进程中清除 `PYTHONHOME` 和 `PYTHONPATH`，避免系统 ROS 包干扰独立环境。要接入已授权的 ROS 2 网络，请参阅[独立接入方式](docs/PI.md)，直接使用已配置的 Python 环境。轻量部署可使用 `requirements-pi.txt`，检索自动使用 Python 实现。详见[主机读数和日志](docs/SYSTEM.md)及[Ubuntu 验证报告](docs/UBUNTU_VALIDATION.md)。
+
+### Windows
+
 在 Windows 上安装 64 位 Python 3.14 和 Python 启动器。解压源码或克隆仓库后，在项目根目录打开 PowerShell。建议将项目解压到空间充足的数据盘。安装依赖需要联网，离线诊断无需密钥。
 
 ```powershell
@@ -30,7 +55,7 @@ py -3.14 -m venv .venv
 
 粘贴多行报错会将各行合并为一条可编辑的问题。发送前请去掉私人路径、密钥和其他敏感信息，整条问题限 4000 字。
 
-### 0.7.0 试用路径
+### 0.8.0 试用路径
 
 | 想试的能力 | 输入或入口 | 观察重点 |
 | --- | --- | --- |
@@ -47,7 +72,7 @@ py -3.14 -m venv .venv
 ## 架构和阅读顺序
 
 ```text
-RoboPilot-Online.cmd  /  RoboPilot.cmd  /  robopilot-pi.sh
+robopilot-ubuntu.sh  /  RoboPilot-Online.cmd  /  RoboPilot.cmd  /  robopilot-pi.sh
                         ↓
                 robopilot/__main__.py
                  Textual 或命令行
