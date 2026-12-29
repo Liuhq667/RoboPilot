@@ -1,9 +1,8 @@
 import json
-import re
 
 from .pc_tools import TOOLS as PC_TOOLS
-from .planning import analysis_tasks, balance_steps, balance_task, evidence_gap, is_concept, scope, training_task
-from .operations import CHECK_TOOLS, LOGS, pc_targets, report as operations_report, targets
+from .planning import balance_steps, evidence_gap
+from .operations import CHECK_TOOLS, LOGS, report as operations_report
 
 
 def _answer(text):
@@ -97,67 +96,59 @@ def _pc_summary(results, yolo):
     return "\n\n".join([title, *data]) + _references(results)
 
 
-def respond(request):
-    messages = request["messages"]
-    start = max(i for i, m in enumerate(messages) if m["role"] == "user")
-    question = messages[start]["content"].split("\n本次问题\n")[-1]
-    q, restricted = scope(question)
-    registered = {t["function"]["name"]: t["function"] for t in request["tools"]}
-    if restricted and not registered:
+def respond(intent, tools, evidence, count, allow):
+    q, restricted, kind, names = intent
+    if restricted and not tools:
         return _answer("没有匹配到允许读取的项目。请明确指定检查对象，未执行采集。")
-    ids, results = {}, {}
-    for msg in messages[start + 1:]:
-        if msg["role"] == "assistant":
-            ids.update({c["id"]: c["function"]["name"] for c in msg["tool_calls"]})
-        elif msg["role"] == "tool":
-            results[ids[msg["tool_call_id"]]] = json.loads(msg["content"])
+    results = {name: data for (name, _), data in evidence.items()}
 
     def choose(*names, skill=None, query=None, arguments=None):
         pending = []
-        if skill and "get_skill" in registered:
-            if skill in registered["get_skill"]["parameters"]["properties"]["name"]["enum"]:
+        if skill and "get_skill" in tools:
+            if skill in tools["get_skill"].parameters["name"]["enum"]:
                 pending.append(("get_skill", {"name": skill}))
         pending.extend((name, (arguments or {}).get(name, {})) for name in names)
         if query:
             pending.append(("search_knowledge", {"query": query[:512]}))
-        calls = [{"id": f"local_{len(ids) + i}", "type": "function",
+        calls = [{"id": f"local_{count + i}", "type": "function",
                   "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
-                 for i, (name, args) in enumerate(pending) if name not in results and name in registered]
-        if calls and request["tool_choice"] == "auto":
+                 for i, (name, args) in enumerate(pending) if name not in results and name in tools]
+        if calls and allow:
             return {"role": "assistant", "content": None, "tool_calls": calls}
         return None
 
-    if is_concept(q):
+    if kind == "concept":
         if calls := choose(query=q):
             return calls
         return _answer(_references(results).strip() or "本地资料没有匹配段落。用 /search 加关键词重试。")
 
-    if tasks := analysis_tasks(q):
+    if kind == "analysis":
+        tasks = names
         if "inspect_metrics" in tasks and "ppo" in q and "yolo" in q:
-            return _answer("一次只分析一类训练曲线。请分别指定 YOLO 或 PPO，并核对 --metrics 文件。")
+            return _answer("一次只分析一类训练曲线。请分别指定 YOLO 或强化学习曲线，并核对 --metrics 文件。")
         kind = "yolo" if "yolo" in q or "results.csv" in q else "ppo" if "ppo" in q else "auto"
         if calls := choose(*tasks, arguments={"inspect_metrics": {"kind": kind}}):
             return calls
         intro = "不同文件分别分析。请先核对策略版本、任务与评估条件，再比较指标。\n\n" if len(tasks) > 1 else ""
         return _answer(intro + "\n\n".join(_analysis_report(results.get(name, {"错误": "未取得该项数据。"}))
-                                            for name in tasks if name in registered))
+                                            for name in tasks if name in tools))
 
-    if balance_task(q):
+    if kind == "balance":
         if calls := choose(*balance_steps(results)):
             return calls
         return _answer(_balance_report(results))
 
-    if names := targets(q):
-        if not any(name in registered for name in names):
+    if kind == "operations":
+        if not any(name in tools for name in names):
             return _answer("所需工具未启用。用 /tools 和 /sources 核对当前工具和数据来源。")
-        if names == list(CHECK_TOOLS):
+        if names == tuple(CHECK_TOOLS):
             if calls := choose(*(name for name in names if name in LOGS)):
                 return calls
         if calls := choose(*names):
             return calls
         return _answer(operations_report(results))
 
-    if training_task(q):
+    if kind == "training":
         if calls := choose("inspect_training_run", skill="locomotion"):
             return calls
         report = results.get("inspect_training_run", {"错误": "未取得训练摘要。"})
@@ -171,9 +162,7 @@ def respond(request):
                        + "\n\n**待复核**\n\n" + _list(report["待复核"] or ["已检项未触发规则。"])
                        + "\n\n缺少的模块 · " + missing + "。 " + report["限制"] + _references(results))
 
-    if ("read_robot_status" in registered and "diagnose_robot" in registered
-            and re.search("机器人|关节|电机|机械臂|末端|canable|ros ?2|总线", q)
-            and not re.search("yolo|深度学习", q)):
+    if kind == "robot" and all(name in tools for name in names):
         if calls := choose("read_robot_status", skill="robot"):
             return calls
         snapshot = results["read_robot_status"]
@@ -191,8 +180,7 @@ def respond(request):
         return _answer(f"### {summary['来源']} · {summary['状态']}\n\n" + _list(summary["发现"])
                        + advice + _references(results))
 
-    yolo = "yolo" in q or "深度学习" in q
-    if yolo:
+    if kind == "yolo":
         if calls := choose("get_gpu_info", "get_python_env", skill="yolo"):
             return calls
         env = results.get("get_python_env", {}).get("当前环境包版本", {})
@@ -201,9 +189,8 @@ def respond(request):
             return calls
         return _answer(_pc_summary(results, True))
 
-    selected = pc_targets(q)
-    if selected:
-        if calls := choose(*selected):
+    if kind == "pc" and names:
+        if calls := choose(*names):
             return calls
         return _answer(_pc_summary(results, False))
     return _answer("当前使用本地诊断。可以试试“运维体检”“检查 YOLO 环境”“检查训练摘要”，"

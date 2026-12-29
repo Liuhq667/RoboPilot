@@ -73,7 +73,7 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await completed(app, pilot)
             self.assertIn("inspect_training_run", list(app.query(Markdown))[-1].source)
-            self.assertEqual(len(session.turns), 1)
+            self.assertFalse(session.turns)
 
     async def test_chat_first_and_direct_diagnosis(self):
         session = fixture_session()
@@ -340,6 +340,10 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
             await completed(app, pilot)
             self.assertIn("训练与部署", app.query_one(Markdown).source)
             self.assertIn("inspect_training_run", " ".join(session.events))
+            self.assertFalse(session.memory.sessions())
+            await send(app, pilot, "你好")
+            await completed(app, pilot)
+            self.assertEqual(len(session.memory.sessions()), 1)
             for command in ("/new", "/resume 1", "/delete 1"):
                 app.prompt.value = command
                 await pilot.press("enter")

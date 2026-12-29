@@ -42,6 +42,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(all(not p.exists() for p in older))
         self.assertTrue(all(p.exists() for p in (*newer, *changed, other, latest, latest.with_suffix(".zip.sha256"))))
 
+    def test_rejects_short_token_lookalikes_before_writing(self):
+        for prefix in ("sk-", "ghp_", "github_pat_"):
+            with self.subTest(prefix=prefix):
+                source = self.version_file.read_text(encoding="utf8").splitlines()[0]
+                self.version_file.write_text(source + "\ndata = " + repr(prefix + "x" * 18), encoding="utf8")
+                with self.assertRaisesRegex(ValueError, "凭据"):
+                    package.build()
+                self.assertFalse(list(self.dist.iterdir()))
+
     def test_failed_packaging_leaves_prior_version_intact(self):
         older = self.archive("0.9.0")
         self.archive("0.10.0")
@@ -55,3 +64,27 @@ class ManifestTests(unittest.TestCase):
         self.assertFalse(any(name.startswith("examples/") for name in package.FILES))
         self.assertTrue(all(not n.endswith((".json", ".log", ".csv")) or n.startswith("tests/fixtures/")
                             for n in package.FILES))
+
+
+    def test_release_rejects_extra_files_and_staged_substitutions(self):
+        from tools.verify_release import check_index
+        files = {"README.md": b"public"}
+        check_index(files, {"README.md": ("100644", b"public")})
+        for index in ({"README.md": ("100644", b"other")},
+                      {"README.md": ("120000", b"public")},
+                      {"README.md": ("100644", b"public"), "runs/query.csv": ("100644", b"test")},
+                      {}):
+            with self.assertRaises(ValueError):
+                check_index(files, index)
+
+    def test_release_rejects_replaced_fixtures_and_embedded_credentials(self):
+        from tools.verify_release import check_files
+        files = {name: package.prepare(name) for name in package.FILES if name.startswith("tests/fixtures/")}
+        check_files(files)
+        for name, value in (("tests/fixtures/ppo.csv", b"replacement"),
+                            ("README.md", b"api_key = '" + b"q" * 28 + b"'"),
+                            ("docs/TESTING.md", b"Bearer " + b"a1_" * 12),
+                            ("docs/demo.md", b"step,mean_return\n1,4\n2,3"),
+                            ("robopilot/main.py", b"sk-" + b"y" * 16)):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                check_files({**files, name: value})

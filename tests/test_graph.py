@@ -34,6 +34,44 @@ class GraphTests(unittest.TestCase):
         self.model = Mock(side_effect=replies)
         return run_turn("提问", [], [], self.tools, self.model, safe_text, self.trace.append, **options)
 
+    def test_local_runtime_starts_without_online_dependencies(self):
+        import subprocess
+        import sys
+        code = """import sys
+sys.modules['langgraph'] = sys.modules['langsmith'] = None
+from robopilot.session import Session
+s = Session(db=':memory:')
+try:
+    s.ask('/check 只检查内存')
+    assert s.last['calls'] == 1 and not s.last['online']
+finally:
+    s.close()
+"""
+        run = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, timeout=12)
+        self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
+
+    def test_invalid_empty_tool_batch_is_not_accepted_as_a_final_answer(self):
+        for batch in (False, {}, ""):
+            with self.subTest(batch=batch), self.assertRaises(ChatError):
+                self.run_graph(dict(STOP, tool_calls=batch))
+
+    def test_parallel_turns_do_not_share_tools_or_readings(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        barrier = Barrier(2)
+        def turn(value):
+            def read():
+                barrier.wait(timeout=5)
+                return {"读数": value}
+            def decide(req):
+                if req["messages"][-1]["role"] == "tool":
+                    return STOP
+                return message(call())
+            result = run_turn("问题", [], [], {"one": Tool(read, "读数", {})}, decide, safe_text, lambda _: None)
+            return result["evidence"]["one", "{}"]["读数"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(turn, [17, 23])), [17, 23])
+
     def test_model_can_stop_without_tools(self):
         result = self.run_graph(STOP)
         self.assertEqual((result["rounds"], result["answer"], result["calls"]), (1, "综合判断。", 0))

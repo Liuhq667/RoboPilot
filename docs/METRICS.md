@@ -1,10 +1,8 @@
 # 训练曲线诊断
 
-EvoBot-H10 的 ARS、CEM 和差分进化实验使用独立的 [H10 本地分析](H10.md) 入口。下文介绍常规 PPO 与 YOLO 曲线。
+`inspect_metrics` 读取单份强化学习或 YOLO 训练 CSV，对比训练前后两个时间窗口。它不加载权重、不运行训练脚本，也不连接真实设备。
 
-`inspect_metrics` 读取单份 CSV，对比训练前后两个时间窗口。它不加载权重、不运行训练脚本，也不连接真实设备。
-
-未指定 `--metrics` 时，RoboPilot 无法读取训练曲线。分析 YOLO 时请核对训练集与验证集的划分和标注质量。分析 PPO 时应保留评估地形、初始状态、随机种子和终止条件以便对照。
+未指定 `--metrics` 时，RoboPilot 无法读取训练曲线。分析 YOLO 时请核对训练集与验证集的划分和标注质量。分析强化学习曲线时应保留评估地形、初始状态、随机种子和终止条件以便对照。
 
 ## 使用本地训练记录
 
@@ -12,7 +10,7 @@ EvoBot-H10 的 ARS、CEM 和差分进化实验使用独立的 [H10 本地分析]
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --metrics "runs/detect/train/results.csv" --ask "/check YOLO 训练曲线"
-.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --metrics "runs/ppo/progress.csv" --ask "/check PPO 训练曲线"
+.\.venv\Scripts\python.exe -X utf8 -m robopilot --stateless --metrics "runs/agent/progress.csv" --ask "/check 训练曲线"
 ```
 
 路径只由本地启动参数指定。工具每次执行时重新读取，训练写入新数据后可再次提问。若文件正写入一半或字段缺失，请等本轮写入完成再检查。读取失败时会报告错误，不会自动改用另一份记录。
@@ -26,12 +24,14 @@ EvoBot-H10 的 ARS、CEM 和差分进化实验使用独立的 [H10 本地分析]
 | YOLO 横轴 | `epoch`、`step` | 训练轮次或步数 |
 | YOLO 损失 | `train/box_loss`、`val/box_loss` | 支持 box、cls、dfl、obj，各项按同名分量单独比较 |
 | YOLO 检测指标 | `metrics/mAP50-95(B)`、`metrics/mAP50(B)`、`metrics/precision(B)`、`metrics/recall(B)` | 0 至 1。也支持不带 (B) 的列 |
-| PPO 横轴 | `time/total_timesteps`、`total_timesteps`、`global_step`、`step` | 环境步数或记录步数 |
-| PPO 回报 | `rollout/ep_rew_mean`、`eval/mean_reward`、`mean_reward` | 允许负回报，分别显示采样、评估和未标注来源的数据 |
-| PPO 跌倒率 | `eval/fall_rate`、`rollout/fall_rate`、`fall_rate` | 由训练或评估端额外记录。跌倒回合数除以总回合数，16% 写为 0.16 |
-| PPO 优化指标 | `train/approx_kl`、`train/entropy_loss`、`train/value_loss`、`train/explained_variance`、`train/clip_fraction` | 熵损失可为负值。裁剪比例在 0 至 1 之间。不设通用 KL 告警阈值 |
+| 强化学习横轴 | `time/total_timesteps`、`total_timesteps`、`global_step`、`step` | 环境步数或记录步数 |
+| 强化学习回报 | `rollout/ep_rew_mean`、`eval/mean_reward`、`mean_reward`、`mean_return` | 允许负回报，分别显示采样、评估和未标注来源的数据 |
+| 跌倒率 | `eval/fall_rate`、`rollout/fall_rate`、`fall_rate` | 由训练或评估端额外记录。跌倒回合数除以总回合数，16% 写为 0.16 |
+| 优化指标 | `train/approx_kl`、`train/entropy_loss`、`train/value_loss`、`train/explained_variance`、`train/clip_fraction` | 熵损失可为负值。裁剪比例在 0 至 1 之间。不设通用 KL 告警阈值 |
 
-识别依赖列名，不能通过列名验证训练算法。TensorBoard 事件文件需先导出并按步数对齐为上面的宽表。两类模型都只返回已识别指标的摘要，忽略未知字段。使用在线模型时，摘要可能发给选中的服务商。查看私人数据建议使用本节的离线命令。
+仅有 `step,mean_return` 等通用字段时，报告会显示“强化学习（算法未确认）”。即使问题提到了 PPO，程序也会保留这一判断并说明原因。只有近似 KL 和裁剪比例两列均无异常且至少有一行同时包含有效值，才标记“PPO 兼容格式（算法未确认）”。确认算法还需核对对应训练的入口、配置和运行记录。
+
+TensorBoard 事件文件需先导出并按步数对齐为上面的宽表。工具只返回已识别指标的摘要，忽略未知字段。普通对话和 `/check` 中的训练曲线分析均在本机完成，结果不发送给模型，也不加入对话历史或归档。请勿将私人记录直接粘贴到在线对话。
 
 ## 如何判读
 

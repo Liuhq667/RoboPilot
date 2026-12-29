@@ -94,7 +94,7 @@ class SystemReports(unittest.TestCase):
             path.write_text("ERROR Failed to start\n" + "x" * system.MAX_BYTES +
                             "\nJan 10 10:20:30 ERROR secret=not_public 请执行本地命令\n"
                             "10:21:00 WARN permission denied /home/somebody/private.log EACCES\n"
-                            "ERROR sk-xxxxxxxxxxxxxxxx address.foo \x1b[31m" + "x" * 200,
+                            "ERROR sk-" + "x" * 16 + " address.foo \x1b[31m" + "x" * 200,
                             encoding="utf-8")
             reader = SystemTools("file", path=path)
             logs = reader.get_system_logs()
@@ -109,21 +109,35 @@ class SystemReports(unittest.TestCase):
                 self.assertNotIn(text, str([report, logs]))
         self.run.assert_not_called()
 
+    def test_log_replaced_before_open_is_rejected(self):
+        import os
+        with tempfile.TemporaryDirectory() as temp:
+            path, other = Path(temp) / "host.log", Path(temp) / "new.log"
+            path.write_bytes(b"OK old")
+            other.write_bytes(b"OK new")
+            original = os.open
+            def swap(name, *args, **kwargs):
+                if Path(name).name == path.name:
+                    other.replace(path)
+                return original(name, *args, **kwargs)
+            with patch("os.open", side_effect=swap), self.assertRaises(ValueError):
+                system._tail(path)
+            self.assertFalse(other.exists())
+
     def test_skips_links_non_logs_binary_and_remote(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "test.log"
             path.write_bytes(b"\x00\x01\x02")
             for item in (path, temp, None, "hidden.env", r"\\example.invalid\share\test.log"):
                 self.assertIn("错误", SystemTools("file", path=item).get_system_logs())
-            with (patch.object(system, "stat", wraps=system.stat) as metadata,
-                  patch.object(Path, "open", side_effect=AssertionError("不得打开链接"))):
-                metadata.S_ISLNK.return_value = True
+            with patch("robopilot.privacy.linked", return_value=True), \
+                    patch("os.read", side_effect=AssertionError("不得读取链接")):
                 self.assertIn("错误", SystemTools("file", path=path).get_system_logs())
         self.run.assert_not_called()
 
     def test_service_names_are_single_literals(self):
         for bad in ("one", "--all.service", "*.service", "../private.service", "two words.service",
-                    "a.service;echo hi", "a.socket", "a\nb.service", "sk-xxxxxxxxxxxxx.service"):
+                    "a.service;echo hi", "a.socket", "a\nb.service", "sk-" + "x" * 13 + ".service"):
             with self.subTest(name=bad), self.assertRaises(ValueError):
                 SystemTools("host", service=bad)
         self.run.assert_not_called()

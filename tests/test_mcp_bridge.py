@@ -45,6 +45,10 @@ class McpBridgeTests(unittest.TestCase):
         self.path.write_text(json.dumps(self.config), encoding="utf-8")
         return bridge.load_mcp_tools(self.path)
 
+    def test_reserve_collection_time_for_host(self):
+        with self.assertRaises(ValueError):
+            bridge._checked_fields({"采集时间": "number"})
+
     def test_disabled_and_listing_never_launch(self):
         with patch("subprocess.Popen") as launcher:
             self.assertEqual(bridge.load_mcp_tools(None), {})
@@ -124,7 +128,7 @@ class McpBridgeTests(unittest.TestCase):
             json.dumps({"servers": {"demo": dict(self.demo, script="example.bat")}}),
             json.dumps({"servers": {"demo": dict(self.demo, script="private-path.py")}}),
             json.dumps({"servers": {"unsafe.name": self.demo}}),
-            json.dumps(self.config).replace("health", "sk-private-path-12345"),
+            json.dumps(self.config).replace("health", "sk-private-" + "x" * 16),
             json.dumps(self.config).replace("number", "string"),
             json.dumps(self.config).replace("health", "a" * 33000),
         ]

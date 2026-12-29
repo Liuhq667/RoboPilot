@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 import stat
 import sys
@@ -106,13 +107,96 @@ class TemporaryLibrary(unittest.TestCase):
         self.assertEqual(kb.search("data")["结果"], [])
         self.assertEqual(kb.load_skills(), {"good": "条目"})
 
+    def test_document_index_reused_without_storing_questions_or_plaintext(self):
+        (self.docs / "note.md").write_text("## compass\nsolemarker north engine", encoding="utf8")
+        self.assertEqual(kb.search("north")["结果"][0]["内容"], "solemarker north engine")
+        with patch.object(kb, "_terms", wraps=kb._terms) as tokenize:
+            answer = kb.search("engine unrelatedquery")
+            answer["结果"][0]["内容"] = "modified"
+            self.assertEqual(kb.search("compass")["结果"][0]["内容"], "solemarker north engine")
+            self.assertEqual(tokenize.call_count, 2)
+        for marker in ("solemarker", "unrelatedquery", "compass"):
+            self.assertNotIn(marker, repr(kb._INDEX))
+
+    def test_same_size_and_time_content_replacement_rename_and_delete(self):
+        path = self.docs / "note.md"
+        path.write_text("## motors\nsouth", encoding="utf8")
+        old = path.stat()
+        self.assertTrue(kb.search("south")["结果"])
+        path.write_text("## motors\nnorth", encoding="utf8")
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+        self.assertFalse(kb.search("south")["结果"])
+        self.assertTrue(kb.search("north")["结果"])
+        other = path.rename(self.docs / "other.md")
+        self.assertFalse(kb.search("note")["结果"])
+        self.assertEqual(kb.search("other")["结果"][0]["来源"], "knowledge/other.md#motors")
+        other.unlink()
+        self.assertFalse(kb.search("north")["结果"])
+
+    def test_prior_valid_content_then_training_data_or_key_cannot_be_replayed(self):
+        path = self.docs / "cached.md"
+        skill = self.skills / "cached.md"
+        path.write_text("## motor\ncheck", encoding="utf8")
+        skill.write_text("# 电机\n1. 检查", encoding="utf8")
+        self.assertTrue(kb.search("motor")["结果"])
+        self.assertIn("cached", kb.load_skills())
+        for private in ("step,mean_return\n1,3", "sk-" + "y" * 22):
+            path.write_text("## motor\n" + private, encoding="utf8")
+            skill.write_text("# 电机\n1. " + private, encoding="utf8")
+            self.assertFalse(kb.search("motor")["结果"])
+            self.assertFalse(kb.load_skills())
+            self.assertIn("错误", kb.get_skill("cached"))
+
+    def test_skill_catalog_revalidates_bytes_and_is_not_mutable_by_callers(self):
+        path = self.skills / "active.md"
+        path.write_bytes("  \r\n  # 提示\r\n1. 查看状态".encode("utf-8-sig"))
+        old = path.stat()
+        catalog = kb.load_skills()
+        self.assertEqual(catalog, {"active": "提示"})
+        catalog["active"] = "spoofed"
+        with patch.object(kb, "safe_text", wraps=kb.safe_text) as validate:
+            self.assertEqual(kb.load_skills(), {"active": "提示"})
+            validate.assert_not_called()
+        path.write_bytes("  \r\n  # 新版\r\n1. 复核状态".encode("utf-8-sig"))
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+        self.assertEqual(kb.load_skills(), {"active": "新版"})
+        self.assertEqual(kb.get_skill("active")["步骤"], ["复核状态"])
+        self.assertNotIn("复核状态", repr(kb._INDEX))
+
+    def test_ties_section_cap_and_mixed_line_endings(self):
+        source = "## sample\nfirst row\r\nsecond line\r\n" * 128 + "## outsider\nlast"
+        (self.docs / "notes.md").write_bytes(source.encode("utf-8-sig"))
+        answer = kb.search("sample")["结果"]
+        self.assertEqual(len(answer), 3)
+        self.assertEqual(answer[0]["内容"], "first row second line")
+        self.assertFalse(kb.search("outsider")["结果"])
+        with patch.dict(sys.modules, {"faiss": None}):
+            self.assertEqual(kb.search("sample")["结果"], answer)
+
+    def test_replaced_document_is_not_read_through_prior_stat(self):
+        note = self.docs / "motor.md"
+        note.write_text("## motor\noriginal", encoding="utf8")
+        replacement = self.root / "replacement"
+        replacement.write_text("## motor\nswitched", encoding="utf8")
+        self.assertTrue(kb.search("motor")["结果"])
+        original = os.open
+
+        def swap(file, *args, **kwargs):
+            if Path(file).name == note.name:
+                replacement.replace(note)
+            return original(file, *args, **kwargs)
+
+        with patch.object(os, "open", side_effect=swap):
+            self.assertFalse(kb.search("motor")["结果"])
+        self.assertEqual(kb.search("motor")["结果"][0]["内容"], "switched")
+
     def test_skip_links_before_open(self):
         note = self.docs / "linked.md"
         note.write_text("## 离线\n内部记录", encoding="utf-8")
         for metadata in (
             SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=2),
             SimpleNamespace(st_mode=stat.S_IFLNK),
-            SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT),
+            SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=1, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT),
         ):
-            with patch.object(Path, "lstat", side_effect=[self.docs.lstat(), metadata]):
+            with patch.object(os, "lstat", return_value=metadata):
                 self.assertEqual(kb.search("离线")["结果"], [])

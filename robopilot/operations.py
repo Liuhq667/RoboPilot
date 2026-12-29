@@ -121,9 +121,9 @@ CHECK_PROMPT = "运维体检"
 
 PC_TOPICS = {
     "get_cpu_info": r"cpu|处理器|系统负载|load average",
-    "get_gpu_info": "显卡|gpu|显存|cuda|nvidia|集显|独显",
-    "get_memory_info": r"内存(?!不足日志|耗尽日志)|(?<![a-z])ram(?![a-z])|swap|交换空间|交换分区|cgroup",
-    "get_disk_info": "磁盘|硬盘|[a-z] ?盘|剩余空间|挂载|数据盘|inode",
+    "get_gpu_info": r"显卡|gpu|显存|cuda|nvidia|集显|独显|\bvram\b",
+    "get_memory_info": r"内存(?!不足日志|耗尽日志)|(?<![a-z])ram(?![a-z])|swap|交换空间|交换分区|cgroup|(?<!gpu )\bmemory\b",
+    "get_disk_info": r"磁盘|硬盘|[a-z] ?盘|剩余空间|挂载|数据盘|inode|\b(?:disk|storage)\b",
     "get_python_env": "python|torch|(?<!cuda)环境",
 }
 
@@ -148,7 +148,10 @@ def journal_targets(q):
 
 
 def targets(q):
-    q = re.sub(r"[a-z0-9_.@-]+\.service", "指定服务状态", q.casefold())
+    q = re.sub(r"(?<![a-z0-9_.@-])[a-z0-9_.@-]+\.service", "指定服务状态", q.casefold())
+    if re.search(r"cpu|gpu|处理器|显卡", q):
+        q = re.sub(r"\btemp(?:erature)?s?\b|几度|多少度|多热|烫不烫", "温度", q)
+        q = re.sub(r"(cpu|处理器)\s*(?:(?:现在|当前)\s*)?(?:的\s*)?温度", r"\1温度", q)
     if re.search("整机体检|运维体检|整机巡检|全面巡检|全套检查|系统体检", q):
         return list(CHECK_TOOLS)
     if "训练日志" in q or "训练摘要" in q:
@@ -170,7 +173,7 @@ def targets(q):
         selected.append("get_service_status")
     if re.search("串口|uart", q) or "usb" in q and not (faults or selected):
         selected.append("get_serial_status")
-    if re.search("电机|左轮|右轮|轮速|编码器", q):
+    if re.search(r"电机|左轮|右轮|轮速|编码器|\bmotors?\b", q):
         selected.append("get_motor_status")
     if re.search("imu|惯性|陀螺仪|加速度计", q):
         selected.append("get_imu_data")
@@ -191,7 +194,7 @@ def targets(q):
     if selected:
         if "主机体检" in q:
             q += " cpu 内存"
-        resources = re.sub(r"(?:cpu|处理器)\s*的?温度|内存不足|内存耗尽|环境", "", q)
+        resources = re.sub(r"(?:cpu|处理器)温度|内存不足|内存耗尽|out of memory|环境", "", q)
         selected.extend(name for name, pattern in PC_TOPICS.items() if re.search(pattern, resources))
     return selected
 

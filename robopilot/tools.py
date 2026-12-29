@@ -7,6 +7,7 @@ from .transport import ChatError
 from .pc_tools import TOOLS as PC_TOOLS
 from . import knowledge, ros_read
 from .operations import Sources
+from .privacy import unique_keys
 from .robot import SOURCES
 from .training import inspect_training_run
 from .metrics import inspect_metrics
@@ -51,7 +52,7 @@ def registry(robot, training=None, *, sources=None, metrics=None, sim2real=None)
             lambda: inspect_training_run(training), "检查强化学习、模仿学习与策略部署摘要", {}, True)
     if metrics:
         tools["inspect_metrics"] = Tool(
-            lambda kind: inspect_metrics(metrics, kind=kind), "分析指定训练 CSV 的 YOLO 或 PPO 曲线。",
+            lambda kind: inspect_metrics(metrics, kind=kind), "仅本地分析指定 CSV 的 YOLO 或强化学习曲线。",
             {"kind": {"type": "string", "enum": ["auto", "ppo", "yolo"]}}, True)
     if sim2real:
         tools["inspect_sim2real"] = Tool(lambda: _sim2real(sim2real), "检查 Sim2Real 观测、动作、延迟与表现差异", {}, True)
@@ -69,12 +70,6 @@ def registry(robot, training=None, *, sources=None, metrics=None, sim2real=None)
     return tools
 
 
-def _unique_keys(pairs):
-    if len(dict(pairs)) != len(pairs):
-        raise ValueError
-    return dict(pairs)
-
-
 def validate(calls, tools, remaining, safe):
     checked, ids = [], set()
     try:
@@ -87,7 +82,7 @@ def validate(calls, tools, remaining, safe):
                     or not cid.isprintable() or len(cid) > 128 or cid in ids
                     or name not in tools or not isinstance(raw, str) or len(raw) > 4096):
                 raise ValueError
-            args = json.loads(raw, object_pairs_hook=_unique_keys)
+            args = json.loads(raw, object_pairs_hook=unique_keys)
             params = tools[name].parameters
             if not isinstance(args, dict) or args.keys() != params.keys():
                 raise ValueError

@@ -32,3 +32,25 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Private experiments and model artifacts
+checkpoints/
+weights/
+datasets/
+training_data/
+runs/
+wandb/
+*results/
+*.ckpt
+*.pth
+*.pt
+*.onnx
+*.safetensors
+*.npz
+*.npy
+*.parquet
+*.pkl
+*.tfevents.*
+*.csv
+!tests/fixtures/ppo.csv
+!tests/fixtures/yolo.csv

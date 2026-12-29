@@ -2,6 +2,28 @@
 
 **先测对话能否用对证据，再测切换数据后结论会不会跟着变。** 每条单独发送。用 `/trace` 看上一题实际执行了什么，用 `/evidence` 对照工具读数。先看数字和来源，再看回答措辞。
 
+## 自动验证
+
+在项目根目录运行以下命令。单元测试使用临时文件和模拟服务，界面测试还需要系统允许本机套接字。基准只输出计时汇总，[性能实测](PERFORMANCE.md)说明了输入和比较方法。
+
+```bash
+.venv/bin/python -B -m pip check
+.venv/bin/python -B -m unittest discover
+.venv/bin/python -B -m robopilot --stateless --eval
+.venv/bin/python -B -m tests.benchmark
+```
+
+准备提交时，逐个添加已审查的文件，在 Git 工作区运行 `.venv/bin/python -B -m tools.verify_release`。该命令只读检查暂存文件、权限、源码包清单和已核准的合成样例。修改测试数据后应先单独检查来源。检查失败时不要直接刷新摘要。提交后再核对准备推送的提交范围与远端分支。不要将个人目录、密钥、日志、训练记录、权重或数据库放入仓库。
+
+## 证据和隐私回归
+
+在项目根目录用 `.venv/bin/python -B -m unittest tests.test_planning tests.test_metrics tests.test_project_scan tests.test_private_runs` 运行针对性测试。测试使用模拟模型和合成文件，不需要 API 密钥。
+
+- 在线模型未调用工具就回答“我的 CPU 温度是多少”，应提示缺少本轮证据。模型篡改读数时以工具实测为准。
+- CSV 只含步数和平均回报时，应显示算法未确认。
+- 注释、普通字符串和未调用的函数不应成为入口调用的证据。
+- 即使启用问答归档，读取训练摘要、曲线和仿真对照后都不应产生模型请求或归档记录。
+
 ## 1. 接着磁盘对话追问
 
 以下自由问答适合已在使用在线模型的会话，会发送上下文并可能计费。想零费用测试，直接跳到第 2 节。

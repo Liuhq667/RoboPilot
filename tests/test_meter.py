@@ -71,6 +71,43 @@ class MeterTests(unittest.TestCase):
         self.addCleanup(session.close)
         return session
 
+    def test_monthly_read_and_settlement_reuse_snapshot(self):
+        s, meter = self.s, self.s.meter
+        s.configure(price_in="0", price_out="1000", budget="10", output=1000)
+
+        def respond(req):
+            s.client.last_usage = {"input_tokens": 7, "output_tokens": 10}
+            return STOP
+
+        statements = []
+        meter.db.set_trace_callback(statements.append)
+        s.client.send.side_effect = respond
+        for i in range(1, 4):
+            meter.send({"max_tokens": 1000})
+            models = {}
+            totals = meter.monthly(by_model=models)
+            self.assertEqual(totals.cost, i * Decimal("0.01"))
+            self.assertEqual(totals, models[s.client.model])
+            totals.cost = models[s.client.model].cost = Decimal("999")
+            self.assertEqual(meter.monthly().count, i)
+        self.assertEqual(len([q for q in statements if "FROM api_usage" in q]), 1)
+        self.assertEqual(self.create().meter.monthly(), meter.monthly())
+
+    def test_snapshot_does_not_survive_rollback_or_remote_writes(self):
+        meter = self.s.meter
+        other = self.create().meter
+        self.assertEqual(meter.monthly().count, 0)
+        query = "INSERT INTO api_usage(scope,month,model,held) VALUES(?,?,'model','0.1')"
+        with patch("robopilot.meter.month", return_value="2099-01"):
+            meter.db.execute(query, (meter.scope, "2099-01"))
+            self.assertEqual(meter.monthly().count, 1)
+            meter.db.rollback()
+            self.assertEqual(meter.monthly().count, 0)
+            with other.db:
+                other.db.execute(query, (meter.scope, "2099-01"))
+            self.assertEqual(meter.monthly().held, Decimal("0.1"))
+            self.assertEqual(meter.monthly("2099-02").count, 0)
+
     def test_global_limits_per_connection_budget_per_model_prices(self):
         s = self.s
         s.ask("/limits 0 10 8192")

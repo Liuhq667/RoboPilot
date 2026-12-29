@@ -13,10 +13,16 @@
 !robopilot/catalog.py
 !robopilot/model_picker.py
 !robopilot/knowledge.py
+!robopilot/lessons.py
+!docs/LEARN_01.md
+!docs/LEARN_06.md
+!docs/LEARN_11.md
+!docs/LEARN_16.md
 !robopilot/memory.py
 !robopilot/planning.py
 !robopilot/metrics.py
 !robopilot/h10.py
+!robopilot/experiment_layout.toml
 !robopilot/rl_environment.py
 !robopilot/rl_signals.py
 !robopilot/project_commands.py

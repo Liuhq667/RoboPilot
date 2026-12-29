@@ -3,28 +3,19 @@ from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
 import re
-import stat
+import tomllib
 
 from .metrics import _metric
+from .privacy import read_local
 
 
 CONFIG = Path(__file__).resolve().parents[1] / ".robopilot" / "h10.local"
+LABEL = "本地检查 H10 仿真记录"
 MAX_BYTES = 2 * 1024 * 1024
-LAB = Path("hardware/Project/experiments/h10_loop")
-TABLES = {
-    "base": ("平衡基线", "training/rounds.csv"),
-    "ars": ("平衡短训", "training/rounds.csv"),
-    "stairs": ("台阶", "training/rounds.csv"),
-    "50mm": ("高台阶", "training/rounds.csv"),
-    "cem": ("动作搜索 · CEM", "cem/rounds.csv"),
-    "climb": ("爬升课程", "climb/rounds.csv"),
-    "eval": ("平衡对照", "evaluation/metrics.csv"),
-    "confirm": ("独立种子复核", "confirmation/summary.csv"),
-    "test": ("台阶测试", "test/summary.csv"),
-    "higher": ("高度测试", "higher/summary.csv"),
-    "frozen": ("冻结策略评测", "frozen/metrics.csv"),
-}
-TRAINING = {"base", "ars", "stairs", "50mm", "cem", "climb"}
+DEFAULT_LAYOUT = Path(__file__).with_name("experiment_layout.toml")
+LOCAL_LAYOUT = CONFIG.with_name("experiment_layout.toml")
+TRAINING = {"base", "rounds", "ars", "stairs", "50mm", "cem", "climb"}
+EVALUATION = {"eval", "confirm", "test", "higher", "frozen"}
 RUN_NAME = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})_([a-z0-9]+)(?:_[\w-]+)?")
 H10_NAME = re.compile(r"(?i)(?<![a-z0-9])(?:evo[\s_-]*bot[\s_-]*)?h[\s_-]*10(?![a-z0-9])")
 LIMIT = "仿真记录只反映对应工况，不能证明已经收敛或可直接上实机。"
@@ -32,9 +23,7 @@ LIMIT = "仿真记录只反映对应工况，不能证明已经收敛或可直�
 
 def local_root():
     try:
-        if CONFIG.is_symlink() or not CONFIG.is_file() or CONFIG.stat().st_size > 4096:
-            return None
-        raw = CONFIG.read_text(encoding="utf-8").strip()
+        raw = read_local(CONFIG, 4096, ".local").decode("utf-8").strip()
         if raw.isprintable() and not raw.startswith(("//", "\\")) and Path(raw).is_absolute():
             return Path(raw)
     except (OSError, ValueError):
@@ -50,8 +39,21 @@ def query(text):
         return None
     if not H10_NAME.search(text):
         return None
-    if re.search(r"不(?:要|需要|用)?(?:读|检查|分析|查|访问|看)|禁止(?:读取|访问|检查)|别查|无需检查", text):
+    if re.search(r"(?:不(?:要|需要|用)?|禁止|别|无需)(?:再|去|帮我|自动|直接|擅自)*"
+                 r"(?:读|检查|分析|查|访问|看|打开|加载|扫描|采集|获取|调用|使用)", text):
         return "skip"
+    if re.search(r"(?:不要|禁止|别|无需|不用).{0,32}(?:上传|分享|发送|外发)", text):
+        return "skip"
+    if re.search("什么是|介绍|原理|概念|如何(?:使用|训练|查看|配置|开始)|怎么用", text):
+        return "info"
+    if re.search("环境|依赖|能否运行|安装情况", text):
+        return "env"
+    if re.search("框架|算法|训练入口|训练方式|源码|技术栈|framework|algorithm", text, re.I):
+        return "framework"
+    if "是什么" in text:
+        return "info"
+    if not re.search("训练|结果|记录|实验|验证|评测|搜索|对照|复核|曲线|列表|测试", text):
+        return "info"
     for pattern, key in (("列表|有哪些实验", "list"), ("冻结|frozen", "frozen"),
                          ("差分进化|爬升|climb", "climb"), ("cem|交叉熵|跳跃|迈步", "cem"),
                          ("新种子|复核|confirm", "confirm"), ("lqr|对照|平衡评测", "eval"),
@@ -68,10 +70,45 @@ class Table:
     kind: str
     date: str
     file: Path
+    batch: Path
+    title: str
 
     @property
     def label(self):
-        return f"{self.date} · {TABLES[self.kind][0]}"
+        return f"{self.date} · {self.title}"
+
+
+def _layout():
+    path = LOCAL_LAYOUT if LOCAL_LAYOUT.exists() or LOCAL_LAYOUT.is_symlink() else DEFAULT_LAYOUT
+    data = tomllib.loads(read_local(path, 16 * 1024, ".toml").decode("utf-8"))
+    tables = data["tables"]
+    if not isinstance(tables, dict) or not tables.keys() <= TRAINING | EVALUATION:
+        raise ValueError
+    for group in ("baseline_tables", "batch_tables"):
+        keys = data[group]
+        if not isinstance(keys, list) or len(keys) != len(set(keys)) or not set(keys) <= tables.keys():
+            raise ValueError
+    tags = data["batch_types"]
+    if not isinstance(tags, dict) or not set(tags.values()) <= (TRAINING & tables.keys()):
+        raise ValueError
+    for key in ("baseline", "batches"):
+        _validate_relative(data[key])
+    for entry in tables.values():
+        if not isinstance(entry, list) or len(entry) != 2:
+            raise ValueError
+        title, name = entry
+        if not isinstance(title, str) or not re.fullmatch(r"[\w ·-]{1,40}", title):
+            raise ValueError
+        _validate_relative(name)
+        if not name.endswith(".csv"):
+            raise ValueError
+    return data
+
+
+def _validate_relative(name):
+    if not isinstance(name, str) or len(name) > 300 or not all(
+            re.fullmatch(r"[\w-][\w. -]{0,79}", part) for part in name.split("/")):
+        raise ValueError
 
 
 def _safe_path(root, part):
@@ -83,18 +120,20 @@ def _safe_path(root, part):
     return path
 
 
-def _tables(root):
+def _tables(root, layout):
     entries = []
 
     def add(folder, date, keys):
-        for kind in keys:
-            file = _safe_path(folder, TABLES[kind][1])
+        for kind in dict.fromkeys(keys):
+            title, relative = layout["tables"][kind]
+            file = _safe_path(folder, relative)
             if file.is_file():
-                entries.append(Table(kind, date, file))
+                entries.append(Table(kind, date, file, folder, title))
 
-    lab = root if root.name == "h10_loop" else _safe_path(root, LAB)
-    add(lab, "项目基线", ("base", "eval", "confirm"))
-    results = _safe_path(root, "handoff_results")
+    baseline = layout["baseline"]
+    lab = root if root.name == Path(baseline).name else _safe_path(root, baseline)
+    add(lab, "项目基线", layout["baseline_tables"])
+    results = _safe_path(root, layout["batches"])
     if results.is_dir():
         batches = []
         for folder in results.iterdir():
@@ -109,18 +148,15 @@ def _tables(root):
         for folder, match in sorted(batches):
             y, m, d, hour, minute, second, task = match.groups()
             date = f"{y}-{m}-{d} {hour}:{minute}:{second}"
-            training = task if task in ("stairs", "50mm") else "ars"
-            add(folder, date, (training, "cem", "climb", "eval", "confirm", "test", "higher", "frozen"))
+            kind = layout["batch_types"].get(task, "rounds")
+            keys = [kind] if kind in layout["tables"] else []
+            add(folder, date, keys + layout["batch_tables"])
     return entries
 
 
 def _read(file):
-    info = file.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
-        raise ValueError
-    with file.open("rb") as stream:
-        data = stream.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES or b"\x00" in data:
+    data = read_local(file, MAX_BYTES, ".csv")
+    if b"\x00" in data:
         raise ValueError
     reader = csv.DictReader(StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
     header = reader.fieldnames
@@ -142,8 +178,8 @@ def _uint(value):
     return int(value)
 
 
-def _ars(rows, kind):
-    if kind in ("base", "ars"):
+def _rounds(rows, kind):
+    if kind in ("base", "rounds", "ars"):
         count, strict = "val_pass", None
     elif kind == "stairs":
         count, strict = "val_crossed", "val_strict"
@@ -196,7 +232,7 @@ def _summarize(table):
         from .h10_search import summarize_cem, summarize_climb
         return (summarize_cem if table.kind == "cem" else summarize_climb)(rows)
     if table.kind in TRAINING:
-        return _ars(rows, table.kind)
+        return _rounds(rows, table.kind)
     from .h10_evaluation import summarize_evaluation
     return summarize_evaluation(rows, table.kind)
 
@@ -204,24 +240,28 @@ def _summarize(table):
 def _select(tables, selector):
     if re.fullmatch(r"[1-9][0-9]{0,4}", selector):
         return tables[int(selector) - 1:int(selector)]
-    if selector in TABLES:
+    if selector in TRAINING | EVALUATION:
         return [t for t in tables if t.kind == selector][-1:]
     if selector not in ("", "latest"):
         return []
     training = [t for t in tables if t.kind in TRAINING]
     selected = [t for t in training if t.kind == "base" and not selector]
     if training:
-        batch = training[-1].file.parent.parent
-        selected.extend(t for t in training if t.file.parent.parent == batch and t not in selected)
+        batch = training[-1].batch
+        selected.extend(t for t in training if t.batch == batch and t not in selected)
     return selected
 
 
 def inspect(root, selector=""):
+    try:
+        layout = _layout()
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError, RecursionError):
+        return {"错误": "实验目录配置无效，请核对 experiment_layout.toml。未读取结果表。"}
     if selector == "help":
         return {"来源": "H10 适配说明", "说明": "用 /h10 查看基线和最近一批训练，/h10 list 查看编号，"
                 "/h10 编号 选择记录。指定类型时取该类型最近的表。",
                 "记录": ["/h10 env　检查强化学习环境", "/h10 framework　从项目源码识别框架",
-                         *[f"/h10 {key}　{definition[0]}" for key, definition in TABLES.items()]]}
+                         *[f"/h10 {key}　{definition[0]}" for key, definition in layout["tables"].items()]]}
     if not root:
         return {"错误": "尚未配置 H10 项目。启动时请用 --h10 指定本机项目根目录。"}
     try:
@@ -229,9 +269,9 @@ def inspect(root, selector=""):
             raise ValueError
         root = Path(root)
         test_root = Path(__file__).resolve().parents[1] / "tests"
-        if root.is_symlink() or not root.is_dir() or root.resolve().is_relative_to(test_root):
+        if root.resolve() != root.absolute() or not root.is_dir() or root.resolve().is_relative_to(test_root):
             raise ValueError
-        tables = _tables(root)
+        tables = _tables(root, layout)
     except (OSError, ValueError, RuntimeError):
         return {"错误": "无法安全访问 H10 结果目录，请核对路径、权限与链接。"}
     if not tables:

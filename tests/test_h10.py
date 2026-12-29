@@ -52,7 +52,7 @@ class H10Tests(unittest.TestCase):
         client.send = Mock(side_effect=AssertionError("禁止联网"))
         s = self.session(client)
         previous = list(s.turns)
-        for prompt in ("/h10", "检查 EvoBot-H10 的强化学习", "/check H10", "帮我看看H10训练曲线", "/h10 base"):
+        for prompt in ("/h10", "检查 EvoBot-H10 的训练结果", "我的 H10 训练情况如何", "/check H10 训练记录", "帮我看看H10训练曲线", "/h10 base"):
             self.assertIn("7/7", s.ask(prompt))
             self.assertFalse(s.last["online"])
         self.assertNotIn("inspect_h10", s._tools("检查 H10"))
@@ -174,6 +174,48 @@ class H10Tests(unittest.TestCase):
         self.file.parent.rename(self.lab / "external")
         self.file.parent.symlink_to(self.lab / "external", target_is_directory=True)
         self.assertIn("错误", h10.inspect(self.root, "base"))
+
+    def test_latest_respects_batch_boundaries_with_flat_tables(self):
+        layout = self.root / "test-layout.toml"
+        custom = h10.DEFAULT_LAYOUT.read_text(encoding="utf8").replace("training/rounds.csv", "curve.csv")
+        self.write(layout, custom)
+        self.write(self.other / "curve.csv", CURVE)
+        self.write(self.root / "handoff_results/20300102_051230_other/curve.csv", CURVE)
+        with patch.object(h10, "LOCAL_LAYOUT", layout):
+            latest = h10.inspect(self.root, "latest")
+        self.assertEqual(len(latest["记录"]), 1)
+        self.assertNotIn("平衡短训", str(latest))
+
+    def test_refused_reads_stay_private(self):
+        s = self.session()
+        with patch.object(h10, "inspect", side_effect=AssertionError):
+            for q in ("别读取 H10 训练记录", "无需读取 H10 训练数据", "不要打开 H10 训练记录",
+                      "不用再读取 H10 训练数据", "禁止加载 H10 的实验", "不要查看 H10 训练记录", "不要把 H10 的训练数据上传"):
+                self.assertIn("未读取", s.ask(q))
+
+    def test_layout_supports_different_project_structure_and_rejects_escapes(self):
+        layout = self.root / "test-layout.toml"
+        custom = h10.DEFAULT_LAYOUT.read_text(encoding="utf8").replace(
+            "hardware/Project/experiments/h10_loop", "alternate/run").replace(
+            "training/rounds.csv", "stats/curve.csv")
+        self.write(self.root / "alternate/run/stats/curve.csv", CURVE.replace("0.2,1,7", "0.2,4,7"))
+        with patch.object(h10, "LOCAL_LAYOUT", layout):
+            self.write(layout, custom)
+            self.assertIn("4/7", self.session().ask("/h10 base"))
+            for path in ("../elsewhere", "/outside", "other/../../private", ".hidden", "D:/other"):
+                self.write(layout, custom.replace("alternate/run", path))
+                self.assertIn("错误", h10.inspect(self.root, "base"))
+            self.write(layout, custom.replace('base = ["平衡基线", "stats/curve.csv"]',
+                                               'base = {a="abc","b.csv"="foo"}'))
+            self.assertIn("错误", h10.inspect(self.root, "help"))
+            self.write(layout, "not a profile")
+            self.assertIn("错误", h10.inspect(self.root, "base"))
+
+    def test_named_non_record_questions_do_not_load_tables_or_switch_projects(self):
+        s = self.session()
+        with patch.object(h10, "_tables", side_effect=AssertionError):
+            for query in ("什么是 H10", "只看 H10 源码", "帮我看看 H10", "介绍一下 H10 训练"):
+                self.assertNotIn("7/7", s.ask(query))
 
     def test_cli_and_config(self):
         self.assertEqual(parse(["--h10", str(self.root)]).h10, str(self.root))

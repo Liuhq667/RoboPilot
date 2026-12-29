@@ -22,7 +22,7 @@ SOURCES = {
     "off": "本机只读", "file": "本地快照",
     "ros2": "ROS 2 只读", "socketcan": "CAN 只读",
 }
-BLOCKED = "疑似密钥，内容已拦截。请勿在对话框输入密钥。"
+BLOCKED = "疑似密钥或训练记录，内容已拦截。请勿在对话框输入私人数据。"
 
 
 def plain(text: str) -> str:
@@ -222,7 +222,7 @@ class PilotApp(App):
         detail = next((item for item in choices if cell_len(item) <= limit), "")
         mode.update(f"{detail}   ·   {state}" if detail else state)
         if waiting:
-            hint = "添加 API 后，我可以帮你分析日志、设备状态和训练记录。"
+            hint = "添加 API 后可以在线问答。训练记录仅在本机分析。"
         elif live:
             hint = "提问会将上下文和工具结果发送给所选模型。"
         else:

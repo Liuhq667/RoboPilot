@@ -10,7 +10,7 @@ import sys
 from threading import Thread
 
 from . import __version__
-from .privacy import safe_text
+from .privacy import read_json, read_local, safe_text, unique_keys
 from .transport import ChatError
 
 
@@ -25,38 +25,22 @@ def _require(condition):
         raise ValueError
 
 
-def _unique(pairs):
-    result = dict(pairs)
-    _require(len(result) == len(pairs))
-    return result
-
-
 def _parse(raw):
-    data = json.loads(raw, object_pairs_hook=_unique)
+    data = json.loads(raw, object_pairs_hook=unique_keys)
     _require(isinstance(data, dict))
     return data
 
 
-def _local_file(path, suffix):
-    path = Path(path)
-    _require(path.suffix.lower() == suffix and not str(path).startswith(("\\\\", "//")))
-    _require(not path.is_symlink() and path.is_file())
-    resolved = path.resolve(strict=True)
-    _require(not str(resolved).startswith(("\\\\", "//")))
-    return resolved
-
-
-def _read(path, limit):
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    _require(0 < len(data) <= limit)
-    return data
+def _script_digest(path):
+    data = read_local(path, 1048576, ".py")
+    _require(data)
+    return sha256(data).digest()
 
 
 def _checked_fields(fields):
     _require(isinstance(fields, dict) and 1 <= len(fields) <= 16)
     for name, kind in fields.items():
-        _require(re.fullmatch(r"[\w%.-]{1,32}", name) and name not in ("来源", "错误"))
+        _require(re.fullmatch(r"[\w%.-]{1,32}", name) and name not in ("来源", "错误", "采集时间"))
         if isinstance(kind, list):
             _require(1 <= len(kind) <= 16 and all(isinstance(x, str) and
                      re.fullmatch(r"[\w .-]{1,32}", x) for x in kind))
@@ -70,8 +54,9 @@ def load_mcp_tools(path, safe=None):
     if path is None:
         return {}
     try:
-        config = _local_file(path, ".json")
-        data = _parse(_read(config, LIMIT).decode("utf-8-sig"))
+        config = Path(path)
+        data = read_json(config, LIMIT)
+        _require(isinstance(data, dict))
         raw = json.dumps(data, ensure_ascii=False)
         _require(safe_text(raw) and (safe is None or safe(raw)))
         servers = data["servers"]
@@ -79,8 +64,8 @@ def load_mcp_tools(path, safe=None):
         tools = {}
         for server, settings in servers.items():
             _require(NAME.fullmatch(server) and set(settings) == {"script", "tools"})
-            script = _local_file(config.parent / settings["script"], ".py")
-            digest = sha256(_read(script, 1048576)).digest()
+            script = config.absolute().parent / settings["script"]
+            digest = _script_digest(script)
             allowed = settings["tools"]
             _require(isinstance(allowed, dict) and allowed)
             for name, rule in allowed.items():
@@ -174,8 +159,7 @@ def _exchange(writer, reader, name, fields):
 def _invoke(script, digest, name, fields, alias, safe):
     response = {"来源": "本地 MCP · " + alias}
     try:
-        _require(_local_file(script, ".py") == script)
-        _require(sha256(_read(script, 1048576)).digest() == digest)
+        _require(_script_digest(script) == digest)
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
         process = subprocess.Popen(
             [sys.executable, "-I", "-B", "-X", "utf8", str(script)],

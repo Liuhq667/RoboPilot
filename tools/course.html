@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN" data-robopilot-course>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>RoboPilot · 源码课</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152f35;--teal:#006d66;--accent:#b7f5cc;--paper:#fffefa;--line:#dbe4df;--muted:#526968;--mono:ui-monospace,'DejaVu Sans Mono',monospace}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.88 system-ui,'Noto Sans CJK SC',sans-serif}
+header{height:64px;background:#132f34;display:flex;align-items:center;gap:18px;padding:0 30px;position:sticky;z-index:2;top:0;color:white}
+.brand{font:700 19px var(--mono);color:var(--accent);letter-spacing:-.5px}
+header small{font-size:14px;border-left:1px solid #476065;padding-left:16px}
+#position{margin-left:auto;font:14px var(--mono)}
+#bar{height:3px;position:absolute;bottom:0;left:0;background:#74dfc2;width:0}
+nav{position:fixed;top:64px;bottom:0;width:300px;padding:22px 16px 40px;overflow:auto;background:#f3f6f2;border-right:1px solid var(--line)}
+input{padding:12px 14px;width:100%;border:1px solid #c9d7d3;border-radius:8px;background:var(--paper);font:inherit;font-size:14px;color:inherit}
+nav h2{margin:22px 10px 8px;font-size:12px;color:var(--muted);letter-spacing:.12em}
+nav a{display:flex;gap:10px;padding:8px 10px;color:var(--ink);font-size:14px;line-height:1.5;text-decoration:none;border-radius:6px}
+nav a:hover{background:#e0ede7}
+nav b{font:13px/1.7 var(--mono);color:var(--teal)}
+nav a[aria-current=true]{background:#ccefe1;color:#005448;font-weight:650}
+main{margin-left:300px}
+article{max-width:860px;margin:auto;scroll-margin-top:64px;padding:52px 48px 62px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.kicker{font:600 13px var(--mono);color:var(--teal);letter-spacing:.07em}
+h1{font-size:clamp(27px,3.2vw,40px);line-height:1.28;letter-spacing:-.03em;margin:16px 0 22px}
+h3{font-size:22px;margin:32px 0 8px}
+article p,article ol,article ul{margin:14px 0}
+article li{margin:10px 0;padding-left:4px}
+ol,ul{padding-left:25px}
+li::marker{color:var(--teal);font-weight:bold}
+a{color:var(--teal);text-underline-offset:4px;text-decoration-color:#72ada5}
+a:hover{text-decoration-color:currentColor}
+code,pre{font: .9em/1.65 var(--mono)}
+code{padding:2px 5px;color:#005e59;background:#e7f3ef;border-radius:4px}
+pre{padding:18px 20px;background:#163238;border-radius:9px;overflow:auto}
+pre code{background:none;color:#d5f5e7;padding:0;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:10px 14px;border:1px solid var(--line);text-align:left}
+th{background:#edf4ef}
+article p:last-child{background:#f4f6ed;padding:15px 20px;border-left:3px solid #92ae56;margin-top:28px}
+.lab{background:#f1f7f3;border:1px solid #cfe2d8;border-radius:12px;margin:22px 0;padding:20px}
+.lab b{display:block;font-size:16px;margin-bottom:12px}
+button{font:inherit;font-size:14px;background:#f9fffd;border:1px solid #bfd4cd;border-radius:6px;padding:6px 12px;cursor:pointer;color:var(--ink);margin:0 3px 6px 0}
+button[aria-pressed=true]{background:var(--teal);color:white;border-color:var(--teal)}
+#route{display:block;margin:12px 0 3px;color:var(--teal);font-weight:bold;font-size:16px}
+#reason{font-size:15px;display:block;line-height:1.65}
+#menu{display:none}
+[hidden]{display:none!important}
+footer{margin-left:300px;padding:35px;text-align:center;font-size:14px}
+@media(max-width:900px){header{padding:0 16px;height:56px;gap:12px}#menu{display:block;margin:0;padding:3px 9px;background:transparent;color:#fff}nav{display:none;top:56px;z-index:3;width:min(330px,95vw);box-shadow:6px 10px 40px #12222a26}nav.open{display:block}main,footer{margin:0}article{padding:36px 6vw;scroll-margin-top:56px}body{font-size:16px}header small{display:none}.lab{padding:14px}}
+@media print{header,nav,.lab,footer{display:none}main{margin:0}article{break-before:page;border:none;padding:0}pre{white-space:pre-wrap}pre code{color:#123}a{color:inherit}}
+</style>
+</head>
+<body>
+<header><button type="button" id="menu" aria-expanded="false">目录</button><span class="brand">◇ RoboPilot</span><small>源码课</small><span id="position">01 / 20</span><div id="bar"></div></header>
+<nav aria-label="学习目录"><input type="search" aria-label="搜索课程" placeholder="搜索章节或源码关键词"><div id="toc">{{TOC}}</div><p id="empty" hidden>没有匹配的章节</p></nav>
+<main>{{COURSE}}</main>
+<footer><a href="#ch1">返回第一章 ↑</a></footer>
+<template id="lab">
+<div class="lab">
+<b>同一个问题，谁来决定下一步？</b>
+<button type="button" aria-pressed="true">本地检查</button><button type="button" aria-pressed="false">在线提问</button><button type="button" aria-pressed="false">项目复核</button>
+<div aria-live="polite"><span id="route">输入 /check 只检查内存 → 本地规则 → 内存工具 → 总结</span>
+<span id="reason">工具在电脑上读取内存，结果由本地规则整理。此处为交互示意，不会执行命令或联网。</span></div>
+</div>
+</template>
+<script>
+const q=s=>document.querySelector(s),links=[...document.querySelectorAll('nav a')],pages=[...document.querySelectorAll('article')];
+const menu=()=>{q('#menu').setAttribute('aria-expanded',String(q('nav').classList.toggle('open')))};
+q('#menu').onclick=menu;
+q('#toc').onclick=e=>{if(e.target.closest('a')&&q('nav').classList.contains('open'))menu()};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&q('nav').classList.contains('open'))menu()});
+q('#ch1 p').after(q('#lab').content.cloneNode(true));
+const routes=[[q('#route').textContent,q('#reason').textContent],['输入“只检查内存” → 模型请求工具 → 本机校验并采集 → 模型总结','这里演示模型选择一次工具的情形。两轮请求都可能计费，工具返回的读数会进入下一轮。'],['输入 /project ai → 本地源码扫描 → 匿名模块索引 → 模型按编号追查','输入 /project preview 可以先看匿名特征。复核时模型无法指定文件路径，项目源码和训练记录留在本机。']];
+const tabs=[...document.querySelectorAll('.lab button')];
+tabs.forEach((b,i)=>b.onclick=()=>{tabs.forEach(t=>t.setAttribute('aria-pressed',String(t===b)));q('#route').textContent=routes[i][0];q('#reason').textContent=routes[i][1]});
+q('input').oninput=e=>{const term=e.target.value.trim().toLowerCase();links.forEach((l,i)=>l.hidden=!pages[i].textContent.toLowerCase().includes(term));q('#empty').hidden=links.some(l=>!l.hidden);document.querySelectorAll('nav h2').forEach((h,i)=>h.hidden=!links.slice(i*5,i*5+5).some(l=>!l.hidden))};
+let active=-1;
+function update(){
+ let i=0;
+ pages.forEach((p,j)=>{if(p.getBoundingClientRect().top<130)i=j});
+ if(innerHeight+scrollY>=document.documentElement.scrollHeight-4)i=pages.length-1;
+ if(i===active)return;
+ active=i;
+ links.forEach((a,j)=>a.setAttribute('aria-current',String(i===j)));
+ q('#position').textContent=String(i+1).padStart(2,'0')+' / '+pages.length;
+ q('#bar').style.width=(100*(i+1)/pages.length)+'%';
+ const nav=q('nav'),item=links[i];
+ if(item.offsetTop+item.offsetHeight>nav.scrollTop+nav.clientHeight||item.offsetTop<nav.scrollTop)
+  nav.scrollTop=Math.max(0,item.offsetTop-nav.clientHeight/2);
+}
+window.addEventListener('scroll',update,{passive:true});update();
+</script>
+</body>
+</html>

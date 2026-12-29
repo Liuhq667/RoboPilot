@@ -48,6 +48,180 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("SAC", summary.split("其他")[0])
         self.assertNotIn("PPO", summary.split("其他")[0])
 
+    def test_filename_strings_are_not_launches(self):
+        self.write("archive/old.py", "from stable_baselines3 import PPO\nPPO()")
+        for code in ("memo='old.py'", "print('archive/old.py')",
+                     "import subprocess\nsubprocess.run(['echo', 'archive/old.py'])"):
+            with self.subTest(code=code):
+                self.write("main.py", code)
+                answer = self.s.ask("/project")
+                self.assertIn("未确认", answer)
+                self.assertNotIn("PPO", answer.split("其他")[0])
+                self.assertIn("其他模块", self.s.ask("/project preview"))
+        for code in ("import runpy\nrunpy.run_path('archive/old.py')",
+                     "import subprocess, sys\nsubprocess.run([sys.executable, 'archive/old.py'])"):
+            with self.subTest(code=code):
+                self.write("main.py", code)
+                self.assertIn("PPO", self.s.ask("/project").split("其他")[0])
+                self.assertIn("入口引用链", self.s.ask("/evidence"))
+
+    def test_unused_function_and_imported_main_guard_are_not_training_evidence(self):
+        self.write("main.py", "from worker import choose as start\nstart()")
+        self.write("worker.py", "from stable_baselines3 import SAC, PPO, DQN\n"
+                   "def unused(): return PPO()\n"
+                   "def make(): return SAC()\n"
+                   "def choose(): return make()\n"
+                   "if __name__ == '__main__': DQN()")
+        answer = self.s.ask("/project")
+        self.assertIn("SAC", answer.splitlines()[2])
+        for algorithm in ("PPO", "DQN"):
+            self.assertNotIn(algorithm, answer.splitlines()[2])
+            self.assertNotIn("源码调用 " + algorithm, self.s.ask("/project preview"))
+        self.assertIn("未确认调用", answer)
+        self.write("main.py", "import worker")
+        answer = self.s.ask("/project")
+        self.assertIn("未确认", answer.splitlines()[2])
+        self.assertNotIn("入口引用链", answer)
+        self.write("main.py", "import worker as w\nw.unused()")
+        answer = self.s.ask("/project")
+        self.assertIn("PPO", answer.splitlines()[2])
+        self.assertNotIn("SAC", answer.splitlines()[2])
+
+    def test_dead_function_does_not_link_imports_or_promote_algorithm(self):
+        self.write("main.py", "from stable_baselines3 import PPO\n"
+                   "def unused():\n import archived\n return PPO().learn(100)")
+        self.write("archived.py", "from stable_baselines3 import SAC\nSAC()")
+        answer = self.s.ask("/project")
+        self.assertIn("未确认", answer.splitlines()[2])
+        self.assertNotIn("入口引用链", answer)
+        self.assertNotIn("SAC", answer.split("其他")[0])
+        preview = self.s.ask("/project preview")
+        self.assertNotIn("训练接口", preview)
+        self.assertNotIn("源码调用 PPO", preview)
+        self.assertIn("未确认调用 PPO", preview)
+
+    def test_guard_in_imported_module_and_shadowed_names_do_not_prove_a_call(self):
+        self.write("train.py", "from worker import old\n"
+                   "def run(old): old()\nrun(lambda: None)")
+        self.write("worker.py", "from stable_baselines3 import DQN, SAC\n"
+                   "def old(): return SAC()\nif __name__ == '__main__': DQN()")
+        answer = self.s.ask("/project")
+        self.assertIn("未确认", answer.splitlines()[2])
+        self.assertNotIn("入口引用链", answer)
+
+    def test_unlinked_algorithm_pattern_and_repeated_call_sites(self):
+        source = ("import numpy as np\nfrom stable_baselines3 import SAC\n"
+                  "def unused():\n SAC()\n delta = np.random.randn(8)\n a = score(w + delta)\n"
+                  " b = score(w - delta)\n rewards = a - b\n w += delta * rewards / np.std(rewards)\n"
+                  "if __name__ == '__main__': SAC()")
+        self.write("main.py", source)
+        answer = self.s.ask("/project")
+        self.assertIn("SAC", answer.splitlines()[2])
+        self.assertNotIn("ARS", answer.splitlines()[2])
+        self.assertIn("main.py:10", answer)
+        self.assertIn("未关联的实现特征", answer)
+
+    def test_constructor_reaches_only_invoked_methods(self):
+        self.write("main.py", "from stable_baselines3 import SAC, PPO\n"
+                   "class Trainer:\n def __init__(self): self.make()\n"
+                   " def make(self): SAC()\n def unused(self): PPO()\nTrainer()")
+        answer = self.s.ask("/project")
+        self.assertIn("SAC", answer.splitlines()[2])
+        self.assertNotIn("PPO", answer.splitlines()[2])
+
+    def test_local_launcher_resolves_only_the_python_script_argument(self):
+        code = ("from pathlib import Path\nimport sys, subprocess\n"
+                "ROOT = Path(__file__).resolve().parent\nLAB = ROOT / 'nested' / 'tasks'\n"
+                "def main():\n def dispatch(path, *args):\n"
+                "  cmd = [sys.executable, '-B', '-X', 'utf8', str(path), *map(str, args)]\n"
+                "  subprocess.run(cmd, cwd=ROOT, check=True)\n"
+                " dispatch(LAB / 'worker.py', 'old.py')\n"
+                "if __name__ == '__main__': main()")
+        self.write("nested/tasks/worker.py", "from stable_baselines3 import SAC\n"
+                   "def execute(): return SAC()\nif __name__ == '__main__': execute()")
+        self.write("nested/tasks/old.py", "from stable_baselines3 import PPO\nPPO()")
+        self.write("archive/worker.py", "from stable_baselines3 import DQN\nDQN()")
+        self.write("main.py", code)
+        summary = self.s.ask("/project").splitlines()[2]
+        self.assertIn("SAC", summary)
+        self.assertNotIn("PPO", summary)
+        self.assertNotIn("DQN", summary)
+        for other in (code.replace("sys.executable", "'echo'"), code.replace("'-B'", "'-c'"),
+                      code.replace("LAB /", "unknown /"), code.replace("subprocess.run(cmd,", "print(cmd,"),
+                      code.replace("': main()", "': pass"), code.replace("str(path)", "'other.py'")):
+            with self.subTest(other=other):
+                self.write("main.py", other)
+                self.assertIn("未确认", self.s.ask("/project").splitlines()[2])
+
+    def test_console_entry_respects_target_function_and_refreshes_cached_scopes(self):
+        self.write("src/engine.py", "from stable_baselines3 import SAC, PPO\n"
+                   "def first(): SAC()\ndef second(): PPO()")
+        for name, yes, no in (("first", "SAC", "PPO"), ("second", "PPO", "SAC")):
+            self.write("pyproject.toml", f'[project.scripts]\ntrain = "engine:{name}"')
+            summary = self.s.ask("/project").splitlines()[2]
+            self.assertIn(yes, summary)
+            self.assertNotIn(no, summary)
+
+    def test_recursive_calls_and_imports_preserve_an_acyclic_entry_chain(self):
+        self.write("main.py", "import worker\nworker.go()")
+        self.write("worker.py", "import main\nfrom stable_baselines3 import PPO\n"
+                   "def go():\n if retry: go()\n PPO()")
+        first = self.s.ask("/project")
+        self.assertIn("PPO", first.splitlines()[2])
+        self.assertIn("入口引用链　`main.py` → `worker.py`", first)
+        self.assertEqual(first, self.s.ask("/project"))
+
+    def test_constant_true_branch_and_local_control_module_are_not_algorithm_evidence(self):
+        self.write("control.py", "def lqr(): pass")
+        self.write("main.py", "import control\ncontrol.lqr()\nif True: pass\nelse:\n"
+                   " from stable_baselines3 import PPO\n PPO()")
+        report = self.s.ask("/project")
+        self.assertNotIn("LQR", report)
+        self.assertNotIn("PPO", report)
+
+    def test_long_chain_preserves_both_ends(self):
+        self.write("main.py", "import stage0")
+        for i in range(8):
+            self.write(f"stage{i}.py", f"import stage{i+1}")
+        self.write("stage8.py", "from stable_baselines3 import PPO\nPPO()")
+        chain = next(row for row in self.s.ask("/project").splitlines() if "入口引用链" in row)
+        self.assertIn("main.py", chain)
+        self.assertIn("stage8.py", chain)
+
+    def test_changing_manifest_refreshes_without_parse_on_hits(self):
+        from robopilot import project_scan
+        self.write("main.py", "import torch")
+        self.write("pyproject.toml", '[project]\ndependencies=["gym"]')
+        with patch.object(project_scan, "_declarations", wraps=project_scan._declarations) as parse:
+            answer = self.s.ask("/project")
+            self.assertIn("Gym", answer)
+            self.assertEqual(answer, self.s.ask("/project"))
+            self.assertEqual(parse.call_count, 1)
+            self.write("pyproject.toml", '[project]\ndependencies=["jax"]')
+            self.assertIn("JAX", self.s.ask("/project"))
+            self.assertEqual(parse.call_count, 2)
+
+    def test_inverse_or_swapped_main_guard_does_not_promote_unreached_side(self):
+        for test in ('__name__ != "__main__"', '"__main__" != __name__'):
+            with self.subTest(test=test):
+                self.write("main.py", "from stable_baselines3 import SAC, PPO\n"
+                           f"if {test}: PPO()\nelse: SAC()")
+                headline = self.s.ask("/project").splitlines()[2]
+                self.assertIn("SAC", headline)
+                self.assertNotIn("PPO", headline)
+
+    def test_broken_source_reuses_only_a_failure_marker_until_edited(self):
+        from robopilot import project_scan
+        self.write("train.py", "def never_store_unparsed_literal(")
+        with patch.object(project_scan, "_module", wraps=project_scan._module) as parse:
+            for _ in range(2):
+                self.assertIn("跳过 1", self.s.ask("/project"))
+            self.assertEqual(parse.call_count, 1)
+            self.assertNotIn("never_store_unparsed_literal", repr(self.s.project_cache))
+            self.write("train.py", "from stable_baselines3 import SAC\nSAC()")
+            self.assertIn("SAC", self.s.ask("/project"))
+            self.assertEqual(parse.call_count, 2)
+
     def test_invalid_root_and_type_only_imports_do_not_imply_installed_framework(self):
         self.write("main.py", "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n from stable_baselines3 import SAC\n"
                    "if False:\n import torch\nif __name__ == '__main__':\n pass")
@@ -124,7 +298,9 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("/project", self.s.ask("帮我分析项目使用的强化学习框架"))
         with patch("robopilot.project_files.inventory", side_effect=AssertionError()):
             self.assertIn("尚未执行", self.s.ask("/plan 分析项目使用的强化学习框架"))
-            self.assertIn("未读取", self.s.ask("不要读取项目源码"))
+            for denial in ("不要读取项目源码", "不要自动读取项目源码，只看 CPU 温度",
+                           "不要直接扫描项目，告诉我怎么搭建环境", "禁止擅自去打开项目目录"):
+                self.assertIn("未读取", self.s.ask(denial))
         self.client.send.assert_not_called()
         self.assertEqual(parse(["--project", str(self.root)]).project, str(self.root))
         for path in ("", "//server/data", "tests/fixtures"):

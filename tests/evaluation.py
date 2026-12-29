@@ -91,7 +91,7 @@ def evaluate(output=print, *, json_output=False):
         ("YOLO 曲线", {"metrics": FIXTURES / "yolo.csv"}, "检查 YOLO 的 mAP 和训练曲线", {"inspect_metrics"},
          ("过拟合", "54.0%", "epoch 4"), {"inspect_metrics": {"类型": "YOLO", "记录数": 8}}),
         ("PPO 曲线", {}, "检查 PPO 训练曲线", {"inspect_metrics"},
-         ("回报上升但跌倒率也上升", "5.0% → 12.0%"), {"inspect_metrics": {"类型": "PPO"}}),
+         ("回报上升但跌倒率也上升", "5.0% → 12.0%"), {"inspect_metrics": {"类型": "PPO 兼容格式（算法未确认）"}}),
         ("Sim2Real 差异", {}, "Sim2Real 检查", {"inspect_sim2real"},
          ("观测顺序", "动作尺度", "12.4 ms", "不能据此批准"),
          {"inspect_sim2real": {"状态": "优先复核", "来源": "Sim2Real 合成样例"}}),

@@ -1,10 +1,11 @@
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import re
 
-from .transport import ChatError, RequestNotSent
+from .transport import ChatError, RequestNotSent, serialize_request
 from .pricing import PRICE_DATE, rate, tariff, tokens_from
 
 
@@ -100,6 +101,7 @@ class Meter:
         domestic = ("deepseek", "qwen", "tencent_plan", "tencent_cn", "kimi", "minimax", "zhipu")
         self.currency = "CNY" if client and client.provider in domestic else "USD"
         self.sign = "¥" if self.currency == "CNY" else "$"
+        self._snapshot = None
         self.turn = Totals()
         self.session = Totals()
         self.db.executescript("""
@@ -162,16 +164,25 @@ class Meter:
         return tariff(self.client.provider, self.client.model, options["thinking"],
                       prompt=prompt, at=at, reserve=reserve)
 
-    def monthly(self, period=None, *, by_model=None):
-        totals = Totals()
+    def _ledger(self, period, *, reserving=False):
+        stamp = (period, self.db.execute("PRAGMA data_version").fetchone()[0], self.db.total_changes)
+        if self._snapshot and self._snapshot[0] == stamp:
+            return self._snapshot
+        totals, models = Totals(), defaultdict(Totals)
         for model, *row in self.db.execute("""SELECT model,inp,out,cached,reasoning,cost,held FROM api_usage
-                                              WHERE scope=? AND month=?""", (self.scope, period or month())):
+                                              WHERE scope=? AND month=?""", (self.scope, period)):
             totals.add(*row)
-            if by_model is not None:
-                if model not in by_model:
-                    by_model[model] = Totals()
-                by_model[model].add(*row)
-        return totals
+            models[model].add(*row)
+        snapshot = stamp, totals, models
+        if reserving or not self.db.in_transaction:
+            self._snapshot = snapshot
+        return snapshot
+
+    def monthly(self, period=None, *, by_model=None):
+        _, totals, models = self._ledger(period or month())
+        if by_model is not None:
+            by_model.update((name, replace(t)) for name, t in models.items())
+        return replace(totals)
 
     def price_note(self):
         if not self.client:
@@ -239,7 +250,7 @@ class Meter:
                 raise ChatError("已启用月预算，当前模型价格未知。请在“设置”中填写单价，未发送本次请求。")
             held = price.reserve(prompt, output) if price else ZERO
             if cap:
-                totals = self.monthly(period)
+                _, totals, _ = self._ledger(period, reserving=True)
                 left = max(ZERO, cap - totals.cost - totals.held)
                 if held > left or left == 0:
                     raise ChatError(f"预算不足，已在发送前停止。剩余约 {self.sign}{_amount(left)}，"
@@ -247,7 +258,7 @@ class Meter:
             cursor = self.db.execute("INSERT INTO api_usage(scope,month,model,held) VALUES(?,?,?,?)",
                                      (self.scope, period, self.client.model, str(held)))
             check_cancel()
-            return cursor.lastrowid, held
+            return cursor.lastrowid, held, self._snapshot if cap else None
 
     def send(self, request, *, check_cancel=lambda: None):
         client = self.client
@@ -255,10 +266,13 @@ class Meter:
         if settings["thinking"]:
             client.validate_thinking(True, output=request["max_tokens"])
         private = getattr(client, "reasoning_bytes", lambda: 0)()
-        prompt = len(json.dumps(request, ensure_ascii=False).encode()) + private + 1024
+        try:
+            prompt = len(serialize_request(request).encode()) + private + 1024
+        except UnicodeError:
+            raise RequestNotSent("请求包含无效字符，未发送。") from None
         output = request["max_tokens"] + (10 if client.provider == "qwen" else 0)
         now = datetime.now(timezone.utc)
-        ident, held = self._reserve(prompt, output, month(), settings, check_cancel)
+        ident, held, snapshot = self._reserve(prompt, output, month(), settings, check_cancel)
         client.last_usage = None
         rejected = False
         attempted = False
@@ -274,12 +288,12 @@ class Meter:
             raise
         finally:
             if attempted:
-                self._settle(ident, client.last_usage, now, settings, "0" if rejected else str(held))
+                self._settle(ident, client.last_usage, now, settings, "0" if rejected else str(held), snapshot)
             else:
                 with self.db:
                     self.db.execute("DELETE FROM api_usage WHERE id=? AND scope=?", (ident, self.scope))
 
-    def _settle(self, ident, usage, now, settings, held):
+    def _settle(self, ident, usage, now, settings, held, snapshot):
         t = tokens_from(usage)
         if t:
             price = self._rate(t.input, at=now, settings=settings)
@@ -290,5 +304,11 @@ class Meter:
         with self.db:
             self.db.execute("""UPDATE api_usage SET inp=?,out=?,cached=?,reasoning=?,cost=?,held=?
                                WHERE id=?""", (*values, ident))
+        if snapshot and snapshot is self._snapshot:
+            (period, version, changes), totals, models = snapshot
+            if changes + 2 == self.db.total_changes:
+                totals.add(*values)
+                models[self.client.model].add(*values)
+                self._snapshot = (period, version, changes + 2), totals, models
         self.turn.add(*values)
         self.session.add(*values)

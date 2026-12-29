@@ -1,4 +1,4 @@
-from .transport import ChatError
+from .transport import ChatError, RequestNotSent
 from .privacy import safe_text
 
 
@@ -9,7 +9,7 @@ def build_body(request, model, thinking, replay):
             items = replay.get(index, [])
             ids = [item["call_id"] for item in items if item["type"] == "function_call"]
             if ids != [call["id"] for call in message["tool_calls"]]:
-                raise ChatError("工具回执与本题的模型调用不匹配，请重新提问。")
+                raise RequestNotSent("工具回执与本题的模型调用不匹配，请重新提问。")
             inputs.extend(items)
         elif message["role"] == "tool":
             inputs.append({"type": "function_call_output", "call_id": message["tool_call_id"],

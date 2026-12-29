@@ -1,13 +1,12 @@
 from copy import deepcopy
-import json
 import math
 import os
-from pathlib import Path
 import re
 import sys
 from threading import Lock
 
 from . import ros_read
+from .privacy import read_json
 from .robot import Robot
 
 
@@ -19,29 +18,6 @@ WHEEL = {"ok": "反馈正常", "timeout": "反馈超时", "offline": "离线", "
 IMU = {"stable": "IMU 稳定", "unstable": "IMU 不稳", "missing": "未发现 IMU", "fault": "IMU 报错"}
 FLAGS = {"serial": SERIAL, "left": WHEEL, "right": WHEEL, "imu": IMU}
 LOG_KEYS = {*ros_read.LEVELS.values(), "OTHER", *ros_read.KEYWORDS}
-
-
-def _unique(pairs):
-    obj = dict(pairs)
-    if len(pairs) != len(obj):
-        raise ValueError
-    return obj
-
-
-def _file(path):
-    path = Path(path)
-    ext = path.suffix.lower()
-    if (ext not in {".json", ".jsonl"} or str(path).startswith(("\\\\", "//"))
-            or path.is_symlink() or not path.is_file()):
-        raise ValueError
-    with path.open("rb") as stream:
-        raw = stream.read(262145)
-    if len(raw) > 262144:
-        raise ValueError
-    text = raw.decode("utf-8-sig").strip()
-    if ext == ".jsonl":
-        text = text.splitlines()[-1]
-    return json.loads(text, object_pairs_hook=_unique)
 
 
 def _count(n):
@@ -172,7 +148,7 @@ class Telemetry:
 
     def _collect(self):
         if self.source == "file":
-            return _checked(_file(self.path))
+            return _checked(read_json(self.path, 262144, allow_lines=True))
         if self.source == "ros2":
             return _checked(ros_read.sample(self.topic))
         if self.source == "host":

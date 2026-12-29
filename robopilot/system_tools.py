@@ -2,16 +2,14 @@ from copy import deepcopy
 import ctypes
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 from threading import Lock
 
 from . import linux_journal
-from .privacy import safe_text
+from .privacy import local_folder, read_bytes_at, safe_text
 
 
 HOSTS = {"win32": "Windows 系统事件", "linux": "Linux systemd 日志"}
@@ -139,22 +137,8 @@ def _tail(path):
             or (file.suffix.lower() not in (".log", ".txt", ".out", ".err", ".jsonl")
                 and file.name not in ("syslog", "messages", "kern.log"))):
         raise ValueError
-    file = Path(os.path.abspath(file))
-    for part in (*reversed(file.parents), file):
-        info = part.lstat()
-        if (stat.S_ISLNK(info.st_mode)
-                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise ValueError
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
-        raise ValueError
-    with file.open("rb") as stream:
-        size = stream.seek(0, os.SEEK_END)
-        if size > MAX_BYTES:
-            stream.seek(-MAX_BYTES - 1, os.SEEK_END)
-            raw = stream.read(MAX_BYTES + 1).partition(b"\n")[2]
-        else:
-            stream.seek(0)
-            raw = stream.read(MAX_BYTES)
+    with local_folder(file.absolute().parent) as parent:
+        raw = read_bytes_at(parent, file.name, MAX_BYTES, tail=True)
     if not raw or b"\0" in raw:
         raise ValueError
     return raw.decode("utf-8-sig", errors="replace")

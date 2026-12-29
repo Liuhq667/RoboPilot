@@ -1,9 +1,10 @@
 import csv
 from io import StringIO
 from math import isfinite
-from pathlib import Path
 import re
 from statistics import fmean
+
+from .privacy import read_local
 
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -17,7 +18,7 @@ YOLO = {
     **{f"{label} {loss} 损失": (f"{stage}/{loss}_loss",)
        for loss in LOSSES for stage, label in (("train", "训练"), ("val", "验证"))},
 }
-PPO = {
+RL = {
     "采样回报": ("rollout/ep_rew_mean", "ep_rew_mean"),
     "评估回报": ("eval/mean_reward", "eval/mean_return"),
     "回报": ("mean_reward", "mean_return"),
@@ -32,7 +33,7 @@ PPO = {
 }
 RATIOS = {"mAP50-95", "mAP50", "精确率", "召回率", "评估跌倒率", "采样跌倒率", "跌倒率", "裁剪比例"}
 AXES = {
-    "ppo": ("time/total_timesteps", "total_timesteps", "timesteps", "global_step", "step", "iteration"),
+    "rl": ("time/total_timesteps", "total_timesteps", "timesteps", "global_step", "step", "iteration"),
     "yolo": ("epoch", "step"),
 }
 
@@ -112,7 +113,7 @@ def _review_yolo(data, issues, missing):
         missing.append("缺少 mAP50-95。")
 
 
-def _review_ppo(data, issues, missing):
+def _review_rl(data, issues, missing):
     for fall, reward in (("评估跌倒率", "评估回报"), ("采样跌倒率", "采样回报"), ("跌倒率", "回报")):
         if not data[fall]:
             continue
@@ -137,12 +138,12 @@ def _analyze(raw, source, kind):
     header = [s.strip().lower() for s in next(reader)]
     if not 1 <= len(header) <= 512 or len(header) != len(set(header)) or b"\x00" in raw:
         raise ValueError
-    yolo, ppo = _columns(header, YOLO), _columns(header, PPO)
-    if bool(yolo) == bool(ppo):
-        return {"来源": source, "错误": "未能唯一识别 YOLO 或 PPO 曲线，请核对列名并分开导出。"}
-    found, schema, columns = ("yolo", YOLO, yolo) if yolo else ("ppo", PPO, ppo)
-    if kind not in ("auto", found):
-        return {"来源": source, "错误": f"文件识别为 {found.upper()}，与要求的曲线类型不同。"}
+    yolo, rl = _columns(header, YOLO), _columns(header, RL)
+    if bool(yolo) == bool(rl):
+        return {"来源": source, "错误": "未能唯一识别 YOLO 或强化学习曲线，请核对列名并分开导出。"}
+    found, schema, columns = ("yolo", YOLO, yolo) if yolo else ("rl", RL, rl)
+    if kind == "ppo" and yolo or kind == "yolo" and rl:
+        return {"来源": source, "错误": "文件中的指标与要求的曲线类型不同，请核对列名。"}
     axis = next((x for x in AXES[found] if x in header), None)
     index = header.index(axis) if axis else None
     axis = axis or "记录序号"
@@ -190,13 +191,20 @@ def _analyze(raw, source, kind):
             missing.append(f"{label} 无有效记录。")
         if label in invalid:
             data[label].clear()
+    limit = "只分析已记录的有效值，均值按记录等权。趋势不能证明因果或批准真机部署。"
     if found == "yolo":
+        curve_type = "YOLO"
         _review_yolo(data, issues, missing)
     else:
-        _review_ppo(data, issues, missing)
-    return {"来源": source, "类型": found.upper(), "记录数": count, "横轴": f"{axis} {start} → {end}",
-            "指标": summaries, "待复核": issues, "未提供": missing,
-            "限制": "只分析已记录的有效值，均值按记录等权。趋势不能证明因果或批准真机部署。"}
+        _review_rl(data, issues, missing)
+        curve_type = "强化学习（算法未确认）"
+        if not data["近似 KL"].keys().isdisjoint(data["裁剪比例"]):
+            curve_type = "PPO 兼容格式（算法未确认）"
+            limit = "同一记录中有近似 KL 和裁剪比例，仅凭这些指标不能确认训练算法。" + limit
+        elif kind == "ppo":
+            limit = "缺少可配对的有效近似 KL 和裁剪比例，无法核实指定算法。仅分析已有指标。" + limit
+    return {"来源": source, "类型": curve_type, "记录数": count, "横轴": f"{axis} {start} → {end}",
+            "指标": summaries, "待复核": issues, "未提供": missing, "限制": limit}
 
 
 def inspect_metrics(path=None, *, kind="auto"):
@@ -206,14 +214,7 @@ def inspect_metrics(path=None, *, kind="auto"):
     try:
         if kind not in ("auto", "ppo", "yolo"):
             raise ValueError
-        file = Path(path)
-        if (file.suffix.lower() != ".csv" or str(file).startswith(("\\\\", "//"))
-                or file.is_symlink() or not file.is_file()):
-            raise ValueError
-        with file.open("rb") as stream:
-            raw = stream.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            raise ValueError
+        raw = read_local(path, MAX_BYTES, ".csv")
         return _analyze(raw, source, kind)
     except (OSError, ValueError, csv.Error, OverflowError, TypeError, StopIteration, RuntimeError):
         return {"来源": source, "错误": "无法解析训练曲线。请核对本机 UTF-8 CSV、列数和步数，限 8 MiB、5 万行。"}

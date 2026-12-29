@@ -20,6 +20,7 @@ _SPECIALIZED = re.compile(
 
 
 def _endpoint(client):
+    client.ensure_endpoint()
     if client.provider == "custom":
         base = validate_base_url(client.base_url)
         if not safe_text(base, client.key):

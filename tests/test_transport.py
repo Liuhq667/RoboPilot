@@ -132,6 +132,47 @@ class TransportTests(unittest.TestCase):
             self.assertNotIn(text, str(error.exception))
         self.https.assert_not_called()
 
+    def test_escaped_and_foreign_credentials_are_blocked_before_connect(self):
+        self.key = 'synthetic-"quoted"-key'
+        for text in (self.key, "ghp_" + "Z" * 24, "Bearer " + "t" * 24):
+            self.payload["messages"][0]["content"] = text
+            with self.assertRaises(api.RequestNotSent):
+                self.send()
+        self.https.assert_not_called()
+
+    def test_training_rows_blocked_before_network_even_after_json_escaping(self):
+        for rows in ('{"mean_return":[7.3]}', "step,ep_rew_mean\n1,7.3"):
+            for request in ({"messages": [{"role": "tool", "content": rows}]},
+                            {"input": [{"type": "function_call_output", "output": rows}]}):
+                with self.assertRaises(api.RequestNotSent):
+                    api.post_json(request, self.key, "example.com", "/")
+        self.https.assert_not_called()
+
+    def test_invalid_local_input_is_not_a_billable_call(self):
+        session = Session(Client("deepseek", "deepseek-flash", "test", self.key), db=":memory:")
+        self.addCleanup(session.close)
+        for malformed in (float("nan"), object(), "\ud800"):
+            with self.assertRaises(api.RequestNotSent):
+                session.meter.send(dict(self.payload, extra=malformed, max_tokens=300))
+        self.assertEqual(session.meter.monthly().count, 0)
+        self.https.assert_not_called()
+
+    def test_oversized_json_with_valid_prefix_is_rejected(self):
+        body = self.reply.read.return_value.ljust(2_000_000) + b"x"
+        self.reply.read.side_effect = lambda size: body[:size]
+        with self.assertRaises(api.ChatError):
+            self.send()
+
+    def test_missing_tool_replay_does_not_reserve_budget(self):
+        session = Session(Client("openai", "gpt-6.3-astra", "test", self.key), db=":memory:")
+        self.addCleanup(session.close)
+        messages = [{"role": "assistant", "tool_calls": [{"id": "missing"}]},
+                    {"role": "tool", "tool_call_id": "missing", "content": "{}"}]
+        with self.assertRaises(api.RequestNotSent):
+            session.meter.send({"messages": messages, "max_tokens": 500})
+        self.assertEqual(session.meter.monthly().count, 0)
+        self.https.assert_not_called()
+
     def test_no_redirect_no_retry_no_server_error_echo(self):
         for status in (302, 400, 401, 402, 403, 404, 422, 429, 500, 503):
             with self.subTest(status=status):
@@ -156,7 +197,7 @@ class TransportTests(unittest.TestCase):
     def test_invalid_or_sensitive_reply(self):
         for data in (b"not json", b"{}", b'{"choices":[]}', b'{"error":"failed"}',
                      b'{"choices":[{"finish_reason":"length"}]}', b'{"choices":[null]}',
-                     self.result({"content": self.key})):
+                     self.result({"role": "user", "content": "wrong role"}), self.result({"content": self.key})):
             self.reply.read.return_value = data
             with self.assertRaises(api.ChatError) as error:
                 self.send()

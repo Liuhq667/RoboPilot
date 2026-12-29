@@ -1,12 +1,11 @@
-from collections import deque
-from contextlib import contextmanager
+from collections import defaultdict, deque
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
 import stat
 
-from .privacy import safe_text
+from .privacy import linked, local_folder, read_bytes_at, regular_file, safe_text
 
 
 MAX_DEPTH = 14
@@ -27,14 +26,19 @@ PRIVATE = re.compile(
     r"private[._-]?keys?|id_(?:rsa|ed25519)|auth|keyring|sk|gh[pousr]|github_pat)(?:[ ._-]|$)"
     r"|[a-z0-9]{32,}|密钥|密码|凭据")
 MANIFEST = re.compile(r"(?:requirements[\w.-]*\.txt|pyproject\.toml|setup\.cfg|environment\.ya?ml)")
+COMPONENT = re.compile(r"[\w +.-]{1,120}")
 PRIORITY = re.compile(r"(?:^|/)(?:train|learn|agent|policy|main|run|algorithm|runner|ppo|sac|dqn)[^/]*\.py$")
 
 
 @dataclass
 class Inventory:
     root: Path
-    files: list[str]
-    limited: bool
+    sizes: dict[str, int]
+    limited: bool = False
+
+    @property
+    def files(self):
+        return list(self.sizes)
 
 
 def _directory(name):
@@ -45,14 +49,6 @@ def _directory(name):
 def _source(name):
     return (name.endswith(".py") and not name.startswith("test_") and not name.endswith("_test.py")
             and name != "conftest.py") or bool(MANIFEST.fullmatch(name))
-
-
-def _linked(info):
-    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-
-
-def _regular(info):
-    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not _linked(info)
 
 
 def _root(value):
@@ -75,37 +71,9 @@ def _root(value):
         if item.name and not _directory(item.name):
             raise ValueError
         info = item.lstat()
-        if _linked(info) or not stat.S_ISDIR(info.st_mode):
+        if linked(info) or not stat.S_ISDIR(info.st_mode):
             raise ValueError
     return path
-
-
-@contextmanager
-def _open(path, directory=False):
-    if os.name == "nt":
-        if directory:
-            yield _root(path)
-            return
-        _root(path.parent)
-        expected = path.lstat()
-        if not _regular(expected):
-            raise ValueError
-        fd = os.open(path, os.O_RDONLY | os.O_BINARY)
-    else:
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        fd = os.open(path.anchor, flags | os.O_DIRECTORY)
-    try:
-        if os.name != "nt":
-            for index, name in enumerate(path.parts[1:], 1):
-                mode = flags | os.O_DIRECTORY if directory or index < len(path.parts) - 1 else flags
-                previous = fd
-                fd = os.open(name, mode, dir_fd=previous)
-                os.close(previous)
-        elif not os.path.samestat(expected, os.fstat(fd)):
-            raise ValueError
-        yield fd
-    finally:
-        os.close(fd)
 
 
 def _priority(name):
@@ -114,66 +82,70 @@ def _priority(name):
             value.count("/"), value, name)
 
 
-def inventory(root):
+def inventory(root, check=lambda: None):
     try:
         base = _root(root)
     except (OSError, TypeError, ValueError, RuntimeError):
         raise ValueError("请选择本机独立项目目录。") from None
-    result = Inventory(base, [], False)
-    folders = deque([(base, 0)])
+    result = Inventory(base, {})
+    folders = deque([("", 0)])
     files = []
     remaining = MAX_ENTRIES
     count = 1
     while folders and remaining:
-        folder, depth = folders.popleft()
-        children = []
+        check()
+        prefix, depth = folders.popleft()
+        children, candidates = [], []
         try:
-            with _open(folder, True) as handle, os.scandir(handle) as entries:
+            with local_folder(base / prefix) as handle, os.scandir(handle) as entries:
                 for entry in entries:
                     if not remaining:
                         result.limited = True
                         break
                     remaining -= 1
                     name = entry.name
-                    if name.casefold() == "pyvenv.cfg":
-                        children.clear()
-                        files = [pair for pair in files if (base / pair[0]).parent != folder]
+                    folded = name.casefold()
+                    if folded == "pyvenv.cfg":
                         break
-                    if not _directory(name) or not re.fullmatch(r"[\w +.-]{1,120}", name):
+                    directory = entry.is_dir(follow_symlinks=False)
+                    if not directory and not _source(folded):
+                        continue
+                    if not COMPONENT.fullmatch(name) or not _directory(name):
                         continue
                     info = entry.stat(follow_symlinks=False)
-                    if _linked(info):
+                    if linked(info):
                         continue
                     if stat.S_ISDIR(info.st_mode):
-                        if depth >= MAX_DEPTH or count >= MAX_DIRS:
+                        if depth >= MAX_DEPTH or count + len(children) >= MAX_DIRS:
                             result.limited = True
                         else:
-                            children.append((folder / name, depth + 1))
-                            count += 1
-                    elif _regular(info) and _source(name.casefold()):
+                            children.append((prefix + name + "/", depth + 1))
+                    elif regular_file(info) and not directory:
                         if info.st_size > MAX_FILE:
                             result.limited = True
                         else:
-                            relative = (folder / name).relative_to(base).as_posix()
-                            files.append((relative, info.st_size))
+                            candidates.append((prefix + name, info.st_size))
+                else:
+                    count += len(children)
+                    folders.extend(sorted(children))
+                    files.extend(candidates)
         except (ValueError, OSError):
             result.limited = True
-        folders.extend(sorted(children))
     result.limited |= bool(folders)
     size = 0
     for name, length in sorted(files, key=lambda pair: _priority(pair[0])):
-        if len(result.files) >= MAX_FILES or size + length > MAX_BYTES:
+        if len(result.sizes) >= MAX_FILES or size + length > MAX_BYTES:
             result.limited = True
             continue
-        result.files.append(name)
+        result.sizes[name] = length
         size += length
     return result
 
 
 def read_text(index, path):
-    if path not in index.files:
+    if path not in index.sizes:
         raise ValueError("未列入项目源码清单。")
-    return _read(index, path, _source)
+    return _read(index, path, _source, index.sizes[path])
 
 
 def _resource(index, path, allowed):
@@ -181,7 +153,7 @@ def _resource(index, path, allowed):
     if not 1 <= len(parts) <= MAX_DEPTH + 1 or not allowed(parts[-1].casefold()):
         raise ValueError
     for part in parts:
-        if not _directory(part) or not re.fullmatch(r"[\w +.-]{1,120}", part):
+        if not _directory(part) or not COMPONENT.fullmatch(part):
             raise ValueError
     return index.root.joinpath(*parts)
 
@@ -189,9 +161,9 @@ def _resource(index, path, allowed):
 def has_mesh(index, path):
     try:
         file = _resource(index, path, lambda name: name.endswith((".msh", ".stl", ".obj")))
-        with _open(file.parent, True) as parent:
+        with local_folder(file.parent) as parent:
             info = file.lstat() if os.name == "nt" else os.stat(file.name, dir_fd=parent, follow_symlinks=False)
-            return _regular(info) and info.st_size > 0
+            return regular_file(info) and info.st_size > 0
     except (OSError, ValueError):
         return False
 
@@ -200,17 +172,38 @@ def read_model(index, path):
     return _read(index, path, lambda name: name.endswith(".xml"))
 
 
-def _read(index, path, allowed):
+def _read_bytes(parent, name, expected):
+    data = read_bytes_at(parent, name, MAX_FILE, expected)
+    if b"\0" in data:
+        raise ValueError
+    return data
+
+
+def _read(index, path, allowed, expected=None):
     try:
         file = _resource(index, path, allowed)
-        with _open(file) as fd:
-            info = os.fstat(fd)
-            if not _regular(info) or info.st_size > MAX_FILE:
-                raise ValueError
-            with os.fdopen(fd, "rb", closefd=False) as stream:
-                data = stream.read(MAX_FILE + 1)
-            if len(data) > MAX_FILE or b"\0" in data:
-                raise ValueError
-            return data.decode("utf-8-sig")
+        with local_folder(file.parent) as parent:
+            return _read_bytes(parent, file.name, expected).decode("utf-8-sig")
     except (ValueError, OSError):
         raise ValueError("源码文件不可用。") from None
+
+
+def sources(index):
+    by_folder = defaultdict(list)
+    for path in index.sizes:
+        by_folder[path.rpartition("/")[0]].append(path)
+    for paths in by_folder.values():
+        items = iter(paths)
+        try:
+            directory = _resource(index, paths[0], _source).parent
+            with local_folder(directory) as parent:
+                for path in items:
+                    name = path.rpartition("/")[2]
+                    try:
+                        raw = _read_bytes(parent, name, index.sizes[path])
+                    except (ValueError, OSError):
+                        raw = None
+                    yield path, raw
+        except (ValueError, OSError):
+            for path in items:
+                yield path, None

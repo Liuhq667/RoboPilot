@@ -55,6 +55,17 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotIn(KEY, repr(self.body()))
         return usages[0]
 
+    def test_key_cannot_be_reused_with_different_builtin_or_changed_url(self):
+        for prefix in ("sk-proj-", "sk-svcacct-", "sk-tp-"):
+            with self.assertRaises(ChatError):
+                Client("deepseek", "model", "test", prefix + "x" * 20)
+        client = Client("custom", "model", "test", KEY, "https://api.example.com/v1")
+        client.base_url = "https://other.example.com/v1"
+        self.responses(CHAT_FINAL)
+        with self.assertRaises(ChatError):
+            client.send(REQUEST)
+        self.http.assert_not_called()
+
     def test_deepseek_and_qwen_replay_only_on_tool_turn(self):
         first = {"choices": [{"message": dict(message(call()), reasoning_content=PRIVATE)}],
                  "usage": {"prompt_tokens": 20, "completion_tokens": 9, "extra": KEY,

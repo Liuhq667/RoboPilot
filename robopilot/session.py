@@ -6,12 +6,12 @@ import sqlite3
 from threading import Event, RLock
 
 from .transport import ChatError
-from . import h10, knowledge, offline, project_commands
+from . import h10, knowledge, project_commands
 from .graph import run_turn
 from .memory import DEFAULT_DB, FACT_KINDS, Memory
 from .meter import Meter, Totals
 from .profiles import model_choices, model_status
-from .privacy import safe_text
+from .privacy import safe_text, training_record
 from .operations import CHECK_PROMPT, Sources
 from .robot import Robot, SOURCES
 from .tools import Tool, registry, run
@@ -24,10 +24,12 @@ HELP = """### 排查问题
 直接描述遇到的故障，或发送 `/check 系统日志` 做本地检查。用 `/sources` 核对数据来源。
 
 - 提问示例 `/examples`　体检 `/check`　日志 `/check 错误日志`
+- 源码课　`/learn` 目录　`/learn 1` 第一章　`/learn next` 下一章
 - 预览计划 `/plan 机器人失去平衡`　查看上次计划 `/plan`
 - 查看“执行记录”或输入 `/trace`，用 `/evidence` 核对读数
-- 训练与迁移　`/check PPO 训练曲线`　`/check Sim2Real 检查`
+- 训练与迁移（仅本机，不归档）　`/check PPO 训练曲线`　`/check Sim2Real 检查`
 - 项目源码　`/project 目录` 选择并分析，`/project` 重查，`/project env` 核对运行环境
+- 复核预览　`/project preview` 在本机查看可发送的项目特征
 - 在线复核　`/project ai` 仅发送匿名模块关系和技术标签，可能计费
 - H10 实验记录　`/h10`　`/h10 list`　`/h10 编号`，仅在本地检查
 - 工具与技能　`/tools`　`/skills`　`/skill locomotion`　`/search 关节离线`
@@ -79,10 +81,29 @@ def _list(rows):
     return "\n".join(f"- {name}　{body}" for name, body in rows) or "暂无记录。"
 
 
+LOCAL_ONLY = re.compile(r"只在本地|仅在本地|(?:不(?:要|用|需要)?|别|禁止|无需)(?:再|去|帮我|自动|直接|擅自)*联网")
+NO_UPLOAD = re.compile(r"(?:不要|禁止|别|无需|不用|不允许|不能|不得).{0,32}(?:上传|分享|发送|外发|上云)")
+TRAINING_DATA = re.compile(r"训练(?:的)?(?:日志|摘要|数据|情况|记录|结果|表现)|"
+                           r"\btraining (?:summary|records?|results?|data)\b", re.I)
+
+
+def _private(text, intent, denied):
+    return (not planning.PRIVATE_TOOLS.isdisjoint((*intent.names, *denied))
+            or intent.kind != "concept" and TRAINING_DATA.search(text))
+
+
+def _local_history(text):
+    return (text.startswith("/") or LOCAL_ONLY.search(text) or NO_UPLOAD.search(text)
+            or project_commands.query(text) or h10.query(text) is not None
+            or _private(text, planning.analyze(text), planning.excluded(text)))
+
+
 def _recent(turns):
     pairs = []
     total = 0
     for q, a in reversed(turns[-6:]):
+        if _local_history(q):
+            continue
         total += len(q) + len(a)
         if total > 12000:
             break
@@ -103,6 +124,8 @@ class Session:
         self.metrics, self.sim2real = metrics, sim2real
         self.h10_root = h10_root
         self.project_root = project_root
+        self.project_cache = {}
+        self.lesson = 0
         self.mcp_tools = load_mcp_tools(mcp, self.safe)
         self.archive = save_history
         self.temporary = db == ":memory:"
@@ -115,6 +138,7 @@ class Session:
 
     def _reset(self):
         self.chat_id, self.turns, self.events, self.last = None, [], [], None
+        self.project_cache.clear()
 
     def switch_client(self, client):
         with self.lock:
@@ -137,6 +161,7 @@ class Session:
         self.stopping.set()
         self.cancel()
         with self.lock, suppress(sqlite3.Error):
+            self.project_cache.clear()
             self.memory.db.close()
 
     def cancel(self):
@@ -147,7 +172,7 @@ class Session:
             raise ChatError("已取消后续步骤。已发出的请求无法撤回。")
 
     def safe(self, text):
-        return safe_text(text, self.client.key if self.client else "")
+        return safe_text(text, self.client.key if self.client else "") and not training_record(text)
 
     def commands(self):
         scope = "仅本次进程" if self.temporary else "本地 SQLite"
@@ -190,7 +215,8 @@ class Session:
     def usage_line(self):
         if not self.client:
             return ""
-        if self.last and not self.last.get("online") and {"inspect_h10", "inspect_project"}.intersection(self.last.get("checklist", {})):
+        if self.last and not self.last.get("online") and (
+                planning.PRIVATE_TOOLS | {"inspect_h10", "inspect_project"}).intersection(self.last.get("checklist", {})):
             return "仅本地分析，未调用在线模型"
         return "本题 " + self.meter.turn.short(self.meter.sign) if self.meter.turn.count else "尚无在线用量"
 
@@ -252,6 +278,10 @@ class Session:
     def _local(self, text):
         op, _, value = text.partition(" ")
         value = value.strip()
+        if op == "/learn":
+            from .lessons import read
+            self.lesson, answer = read(value, self.lesson)
+            return answer
         if op in ("/settings", "/limits", "/usage", "/budget", "/price", "/thinking"):
             return self._settings_command(op, value)
         if op == "/sample":
@@ -260,26 +290,26 @@ class Session:
             fallback = "未配置"
             return "\n".join("- " + s for s in [*self.sources.describe(),
                              "关节诊断　" + SOURCES[self.source],
-                             "训练分析　" + ("本地摘要" if self.training else fallback),
-                             "训练曲线　" + ("本地 CSV" if self.metrics else fallback),
-                             "项目源码　" + ("已选目录，/project 重新扫描" if self.project_root or self.h10_root
+                             "训练分析　" + ("仅本地摘要" if self.training else fallback),
+                             "训练曲线　" + ("仅本地 CSV" if self.metrics else fallback),
+                             "项目源码　" + ("已选目录，/project 重新扫描" if self.project_root
                                          else "未配置，/project 加本机目录"),
                              "EvoBot-H10　" + ("已指定目录，/h10 仅本地读取" if self.h10_root else fallback),
-                             "Sim2Real　" + ("本地对照文件" if self.sim2real else fallback),
+                             "Sim2Real　" + ("仅本地对照文件" if self.sim2real else fallback),
                              f"MCP　已启用 {len(self.mcp_tools)} 个工具"])
         if op == "/plan":
             if value:
-                request = project_commands.query(value)
+                request, selector = self._route(value)
                 if request:
                     return planning.describe(project_commands.plan(request), preview=True)
-                selector = h10.query(value)
                 if selector is not None:
-                    return planning.describe(self._h10_plan("待检查", selector), preview=True)
+                    return planning.describe(self._h10_plan("待检查"), preview=True)
                 try:
-                    tools = planning.restrict(value, self._tools(value))
+                    intent = planning.analyze(value)
+                    tools = planning.restrict(intent, self._tools(value), planning.excluded(value))
                 except ValueError as error:
                     return str(error)
-                return planning.describe(planning.review(value, {}, tools), preview=True)
+                return planning.describe(planning.review(intent, {}, tools), preview=True)
             if not self.last:
                 return "尚未执行任务。用 /plan 加问题预览，无需联网。"
             return planning.describe(self.last["checklist"])
@@ -401,15 +431,17 @@ class Session:
                 self.client.clear_reasoning()
 
     @staticmethod
-    def _h10_plan(status, selector):
+    def _h10_plan(status):
         name = "inspect_h10"
-        return {name: {"目标": planning.LABELS[name], "进度": status}}
+        return {name: {"目标": h10.LABEL, "进度": status}}
 
     def _inspect_h10(self, selector, emit):
         self.last, self.events = None, []
         if selector == "skip":
             return "本题未读取 H10 实验数据，未发送在线请求。"
-        plan = self._h10_plan("待检查", selector)
+        if selector == "info":
+            return "未读取实验记录，未联网。用 /project 加目录检查源码，或用 /h10 help 查看本地实验命令。"
+        plan = self._h10_plan("待检查")
         name = next(iter(plan))
         self.events.append(f"执行 · {name}()")
         emit(self.events[0])
@@ -424,13 +456,24 @@ class Session:
                      "evidence": {(name, "{}"): result}, "checklist": plan}
         return answer
 
+    def _route(self, text):
+        request = project_commands.query(text)
+        if request and (request.path or request.action == "skip" or text.lower().startswith("/project")):
+            return request, None
+        selector = h10.query(text)
+        if selector in ("env", "framework"):
+            action = "env" if selector == "env" else "scan"
+            return project_commands.Request(action, self.h10_root or "", temporary=True), None
+        if selector is not None:
+            return None, selector
+        return request, None
+
     def _ask(self, text, emit):
         if not self.safe(text) or not 1 <= len(text) <= 4000:
-            raise ChatError("内容为空、超过 4000 字或疑似含有密钥，已拦截。")
-        request = project_commands.query(text)
+            raise ChatError("内容为空、超过 4000 字或疑似包含密钥、训练记录，已拦截。")
+        request, selector = self._route(text)
         if request is not None:
             return project_commands.execute(self, request, emit)
-        selector = h10.query(text)
         if selector is not None:
             return self._inspect_h10(selector, emit)
         local_check = text.partition(" ")[0] == "/check"
@@ -448,37 +491,40 @@ class Session:
 
         if local_check:
             text = text.partition(" ")[2].strip() or CHECK_PROMPT
-        elif re.search("不要联网|别联网|不联网|只在本地|禁止联网", text):
+        elif LOCAL_ONLY.search(text) or NO_UPLOAD.search(text):
             local_check = True
-            text = re.sub("不要联网|别联网|不联网|只在本地|禁止联网", "", text).strip(" ，。,")
+            text = LOCAL_ONLY.sub("", text).strip(" ，。,")
             if not text:
                 return "本题未联网。用 /check 加问题进行本机检查。"
             trace("本地模式 · 本题不调用模型")
+        intent, denied = planning.analyze(text), planning.excluded(text)
         try:
-            tools = planning.restrict(text, self._tools(text))
-            missing, stop = planning.missing_inputs(text, tools)
+            tools = planning.restrict(intent, self._tools(text), denied)
+            missing, stop = planning.missing_inputs(intent, tools, denied)
         except ValueError as error:
             tools, missing, stop = {}, str(error), True
         if stop:
             self.last = {"rounds": 0, "calls": 0, "evidence": {}, "online": False,
-                         "checklist": planning.review(text, {}, tools), "answer": missing}
+                         "checklist": planning.review(intent, {}, tools), "answer": missing}
             trace("未采集 · 缺少可用数据源，未调用模型或工具")
             return missing
+        if _private(text, intent, denied) or not planning.PRIVATE_TOOLS.isdisjoint(tools):
+            local_check = True
+            trace("隐私保护 · 训练和迁移数据仅在本机分析，本轮不联网、不归档")
         online = self.client is not None and not local_check
-        options = {}
-        decide = offline.respond
+        notes, history, options, decide = [], [], {}, None
         if online:
+            tools = {name: tool for name, tool in tools.items() if name not in planning.PRIVATE_TOOLS}
             self.meter.reload()
             self.meter.turn = Totals()
             options = {key: self.meter.settings[key] for key in ("rounds", "calls", "output")}
             decide = partial(self.meter.send, check_cancel=self._check_cancel)
-        notes = [] if local_check else [body for _, body in self.memory.notes()]
-        if online:
-            facts = self.memory.facts(text, limit=3)
+            history = _recent(self.turns)
+            notes = [body for _, body in self.memory.notes() if not training_record(body)]
+            facts = [(key, body) for key, body in self.memory.facts(text, limit=3) if not training_record(body)]
             if facts:
                 trace("召回记忆 · " + "、".join(ident for ident, _ in facts))
                 notes.extend(body for _, body in facts)
-        history = [] if local_check else _recent(self.turns)
         try:
             if online and len(tools) > 1:
                 tools = dict(tools)
@@ -488,12 +534,12 @@ class Session:
                     "复杂任务可在首批列出计划，steps 为 1 至 8 个工具名，以英文逗号分隔。只登记，不执行。",
                     {"steps": {"type": "string", "minLength": 1, "maxLength": 512}})
             result = run_turn(text, history, notes, tools, decide, self.safe, trace,
-                              self._check_cancel, **options)
+                              self._check_cancel, intent=intent, **options)
         finally:
             if online and hasattr(self.client, "clear_reasoning"):
                 self.client.clear_reasoning()
         self._check_cancel()
-        answer = planning.check_observations(text, result) if online else result["answer"]
+        answer = planning.check_observations(intent, result) if online else result["answer"]
         if missing:
             answer += "\n\n" + missing
         result["answer"] = answer

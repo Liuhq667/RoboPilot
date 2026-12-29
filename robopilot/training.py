@@ -1,15 +1,7 @@
-import json
 from math import isfinite
-from pathlib import Path
 import re
 
-
-
-
-def _unique(pairs):
-    if len(pairs) != len(dict(pairs)):
-        raise ValueError
-    return dict(pairs)
+from .privacy import read_json
 
 
 def _number(x, *, integer=False, minimum=-1e12):
@@ -89,15 +81,7 @@ def inspect_training_run(path=None):
         return {"来源": "未配置", "错误": "未指定 --training，检测不到训练摘要数据。"}
     source = "本地训练摘要"
     try:
-        file = Path(path)
-        if (file.suffix.lower() != ".json" or str(file).startswith(("\\\\", "//"))
-                or file.is_symlink() or not file.is_file()):
-            raise ValueError
-        with file.open("rb") as stream:
-            raw = stream.read(65537)
-        if len(raw) > 65536:
-            raise ValueError
-        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+        data = read_json(path)
         checks = {"rl": _rl, "il": _il, "policy": _policy}
         if not isinstance(data, dict) or not data or data.keys() - checks.keys():
             raise ValueError

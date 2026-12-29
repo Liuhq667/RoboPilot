@@ -163,7 +163,7 @@ class _Visitor(ast.NodeVisitor):
         self.signals = {}
 
     def emit(self, category, label, line, strength):
-        self.signals.setdefault((category, label, strength), Signal(category, label, line, strength))
+        self.signals.setdefault((category, label, strength, line), Signal(category, label, line, strength))
 
     def record(self, name, line, strength):
         pieces = name.split(".")

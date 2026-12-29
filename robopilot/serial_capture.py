@@ -8,7 +8,8 @@ import re
 import sys
 from threading import Thread
 
-from .telemetry import _checked, _unique
+from .privacy import local_folder, unique_keys
+from .telemetry import _checked
 
 
 MAX_FRAME = 8192
@@ -87,7 +88,7 @@ def _snapshot(frame):
     if not frame.endswith(b"\n") or len(frame) > MAX_FRAME:
         raise CaptureError("未收到完整的一行，可能超时、缺少换行或超过 8 KiB。")
     try:
-        data = _checked(json.loads(frame.decode("utf-8-sig"), object_pairs_hook=_unique))
+        data = _checked(json.loads(frame.decode("utf-8-sig"), object_pairs_hook=unique_keys))
         if not data.get("driver") and not data.get("imu"):
             raise ValueError
         return (json.dumps(data, allow_nan=False, separators=(",", ":")) + "\n").encode("ascii")
@@ -119,11 +120,17 @@ def main(args=None):
     try:
         opts = parser.parse_args(args)
         path = _destination(opts.output)
-        frame = _stdin_line() if opts.stdin else _serial_line(opts.port, opts.baud)
-        payload = _snapshot(frame)
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
-        with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
-            stream.write(payload)
+        with local_folder(path.absolute().parent) as parent:
+            frame = _stdin_line() if opts.stdin else _serial_line(opts.port, opts.baud)
+            payload = _snapshot(frame)
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+            if os.name == "nt":
+                with local_folder(parent) as folder:
+                    fd = os.open(folder / path.name, flags, 0o600)
+            else:
+                fd = os.open(path.name, flags, 0o600, dir_fd=parent)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(payload)
         print("已新建一份本地快照。内容通过格式校验，未验证设备身份。")
         return 0
     except CaptureError as error:

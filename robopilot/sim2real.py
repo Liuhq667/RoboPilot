@@ -1,7 +1,7 @@
-import json
 from math import isclose, isfinite
-from pathlib import Path
 import re
+
+from .privacy import read_json
 
 
 UNITS = {"1", "rad", "deg", "rad/s", "deg/s", "m", "mm", "m/s", "m/s^2", "N", "N*m", "A", "V", "rpm"}
@@ -17,13 +17,6 @@ RATES = {
     "successes": ("任务成功率", "success_drop_pp", "下降", "分任务对照失败回合的终止条件。"),
 }
 LIMITS = {key for _, _, key, _ in PARAMETERS.values()} | {key for _, key, _, _ in RATES.values()}
-
-
-def _unique(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError
-    return result
 
 
 def _number(value, low=0, high=1e9):
@@ -145,15 +138,7 @@ def inspect_sim2real(path=None):
         return {"来源": "未配置", "错误": "未指定 --sim2real，检测不到对照数据。"}
     source = "本地 Sim2Real 摘要"
     try:
-        file = Path(path)
-        if (file.suffix.lower() != ".json" or str(file).startswith(("\\\\", "//"))
-                or file.is_symlink() or not file.is_file()):
-            raise ValueError
-        with file.open("rb") as stream:
-            raw = stream.read(65537)
-        if len(raw) > 65536:
-            raise ValueError
-        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+        data = read_json(path)
         fields = {"schema_version", "synthetic", "sim", "real", "thresholds", "same_protocol"}
         if (not isinstance(data, dict) or data.keys() - fields
                 or type(data["schema_version"]) is not int or data["schema_version"] != 1

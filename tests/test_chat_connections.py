@@ -38,7 +38,7 @@ class ChatConnections(unittest.IsolatedAsyncioTestCase):
         reply.status = 200
         reply.read.return_value = json.dumps(
             {"data": [{"id": "deepseek-flash"}, {"id": "deepseek-v4-pro"}]}).encode()
-        self.key = "sk-pretend-only-12345"
+        self.key = "sk-" + "x" * 18
 
     def app(self):
         self.store = ProfileStore(self.dir/"profiles.db")

@@ -48,6 +48,15 @@ class CatalogTests(unittest.TestCase):
                 self.assertNotIn(KEY, str(args))
                 self.conn.close.assert_called_once()
 
+    def test_cannot_move_bound_key_to_another_catalog(self):
+        for model in (client(), client("custom", "https://example.com/v1")):
+            model.provider = "custom"
+            model.base_url = "https://other.example/v1"
+            self.conn.getresponse.return_value = page("one")
+            with self.assertRaises(ChatError):
+                catalog.discover(model)
+            self.https.assert_not_called()
+
     def test_metadata_filters_only_incompatible_entries(self):
         rows = [
             {"id": "deepseek-flash", "input_modalities": ["text", "image"],

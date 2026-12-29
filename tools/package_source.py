@@ -27,10 +27,12 @@ robopilot/catalog.py
 robopilot/chooser.py
 robopilot/graph.py
 robopilot/knowledge.py
+robopilot/lessons.py
 robopilot/memory.py
 robopilot/mcp_bridge.py
 robopilot/metrics.py
 robopilot/h10.py
+robopilot/experiment_layout.toml
 robopilot/rl_environment.py
 robopilot/rl_signals.py
 robopilot/project_commands.py
@@ -69,6 +71,7 @@ robopilot/ui.py
 robopilot/ui.tcss
 tests/__init__.py
 tests/evaluation.py
+tests/benchmark.py
 tests/ubuntu_eval.py
 tests/test_ubuntu_eval.py
 tests/test_linux_resources.py
@@ -92,6 +95,8 @@ tests/test_rl_environment.py
 tests/test_rl_signals.py
 tests/test_project_files.py
 tests/test_project_scan.py
+tests/test_project_review.py
+tests/test_lessons.py
 tests/test_h10_evaluation.py
 tests/test_h10_search.py
 tests/test_planning.py
@@ -107,6 +112,7 @@ tests/test_providers.py
 tests/test_robot.py
 tests/test_serial_capture.py
 tests/test_session.py
+tests/test_private_runs.py
 tests/test_settings_panel.py
 tests/test_system_tools.py
 tests/test_telemetry.py
@@ -143,6 +149,10 @@ docs/MCP.md
 docs/METRICS.md
 docs/H10.md
 docs/PROJECTS.md
+docs/LEARN_01.md
+docs/LEARN_06.md
+docs/LEARN_11.md
+docs/LEARN_16.md
 docs/SIM2REAL.md
 docs/LOCOMOTION.md
 docs/MODELS.md
@@ -151,6 +161,7 @@ docs/ROBOT.md
 docs/SYSTEM.md
 docs/TELEMETRY.md
 docs/TESTING.md
+docs/PERFORMANCE.md
 docs/USAGE.md
 docs/UBUNTU_VALIDATION.md
 docs/WALKTHROUGH.md
@@ -160,6 +171,9 @@ docs/diagnosis.svg
 docs/picker.svg
 docs/settings.svg
 tools/package_source.py
+tools/verify_release.py
+tools/build_course.py
+tools/course.html
 """.split()
 SCOPES = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -201,7 +215,7 @@ def prepare(name):
         source = source.replace("\n", "\r\n")
     elif name.endswith(".svg"):
         source = re.sub(r"(?m)^[ \t]+$", "", source)
-    if re.search(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{22,}", source):
+    if re.search(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{16,}", source):
         raise ValueError(f"文件可能包含凭据，已停止打包。请检查 {name}")
     return source.encode("utf-8")
 

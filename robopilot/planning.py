@@ -1,6 +1,7 @@
 import re
+from typing import NamedTuple
 
-from .operations import DIAGNOSTICS, HOST, JOURNAL, LOGS, pc_targets, targets
+from .operations import DIAGNOSTICS, HOST, JOURNAL, LOGS, pc_targets, report, targets
 from . import ros_read
 
 
@@ -9,7 +10,6 @@ LABELS = {
     "get_skill": "读取排查步骤", "read_robot_status": "获取关节快照",
     "diagnose_robot": "检查关节和末端配置", "search_knowledge": "查找排查依据",
     "inspect_training_run": "核对训练与部署摘要", "inspect_metrics": "分析训练曲线",
-    "inspect_h10": "本地检查 H10 仿真记录",
     "inspect_rl_environment": "本地核对强化学习环境和项目依赖",
     "inspect_project": "从项目入口追踪源码、依赖与算法证据",
     "inspect_module": "由模型按匿名编号核对模块特征和引用关系",
@@ -19,18 +19,22 @@ LABELS = {
 
 
 def is_concept(q):
+    if "是什么" in q and re.search("我的|这台|当前|现在|本机", q):
+        return False
     return bool(re.search("原理|什么是|区别|概念|是什么|包括|知识库|如何接入|怎么安装|如何安装|怎么配置|如何配置|怎样检查|如何检查|怎么检查|如何检测|怎么检测|怎么选|如何选择|能不能检查|可以检查", q) and not re.search(
         "什么原因|什么故障|什么错误|什么问题|帮我检查|查看当前|实测|排查当前|查询当前", q))
 
 
 def training_task(q):
-    return re.search(r"轮腿|强化学习|模仿学习|策略部署|训练日志|训练摘要|示教|"
+    return re.search(r"轮腿|强化学习|模仿学习|策略部署|示教|训练(?:的)?(?:日志|摘要|数据|情况|记录|结果|表现|怎么样)|"
+                     r"\btraining (?:summary|records?|results?)\b|"
                      r"(?<![a-z0-9_])(?:rl|il|ppo|mujoco)(?![a-z0-9_])", q)
 
 
 def analysis_tasks(q):
     sim = re.search(r"sim\s*[- ]?(?:2|to)\s*[- ]?real|虚实迁移|仿真.{0,8}(?:实机|真机|现实)|仿真转实", q)
     metrics = re.search(r"训练曲线|学习曲线|奖励曲线|回报曲线|训练指标|曲线分析|(?:results|progress)\.csv|"
+                        r"\btraining (?:metrics|curves?)\b|"
                         r"(?:ppo|yolo|强化学习|深度学习|训练).{0,24}(?:曲线|过拟合|发散|收敛|loss|map|精确率|召回率|奖励|回报)|"
                         r"(?:ppo|yolo).{0,8}(?:训练日志|训练结果)|"
                         r"(?:奖励|回报).{0,18}(?:上升|提高|增加|涨|跌倒|摔倒)", q)
@@ -49,7 +53,8 @@ def balance_task(q):
                 and not re.search(r"不要|不用|只看|只查|仅检查|别查|仅看|无需|禁止", q))
 
 
-DENY = r"不要(?:读取|读|查|检查|分析|调用|访问)?|不用|别查|不查|不读取|禁止|无需"
+DENY = (r"(?:不要|不需要|不用|禁止|无需|别(?=(?:再|去|帮我|自动|直接|擅自)*(?:读|查|检查|分析|调用|访问|看|打开|加载)))"
+        r"(?:再|去|帮我|自动|直接|擅自)*(?:读取|读|查看|查|检查|分析|调用|访问|看|打开|加载)?|不查|不读取")
 ONLY = r"(?:只|仅)(?:检查|查看|查询|读(?:取)?|分析|看|查)"
 
 
@@ -64,8 +69,8 @@ def scope(question, *, fold=True):
     return "，".join(topics), True
 
 
-GUARDED = set(DIAGNOSTICS) | {"read_robot_status", "diagnose_robot", "inspect_training_run",
-                               "inspect_metrics", "inspect_sim2real"}
+PRIVATE_TOOLS = frozenset({"inspect_training_run", "inspect_metrics", "inspect_sim2real"})
+GUARDED = set(DIAGNOSTICS) | {"read_robot_status", "diagnose_robot"} | PRIVATE_TOOLS
 
 
 def excluded(question):
@@ -81,25 +86,23 @@ def excluded(question):
     return blocked
 
 
-def restrict(question, tools):
-    q, restricted = scope(question)
-    allowed = set(objectives(q))
-    if not restricted:
-        if balance_task(q) and not is_concept(q):
+def restrict(intent, tools, blocked):
+    allowed = set(intent.names)
+    if not intent.restricted:
+        if intent.kind == "balance":
             allowed.update(("get_topic_frequency", "get_serial_status", "get_service_status"))
         return {name: tool for name, tool in tools.items() if name not in GUARDED or name in allowed}
-    allowed.difference_update(excluded(question))
+    allowed.difference_update(blocked)
     return {name: tool for name, tool in tools.items() if name in allowed}
 
 
-def missing_inputs(question, tools):
-    q, _ = scope(question)
-    wanted = objectives(q)
+def missing_inputs(intent, tools, denied):
+    wanted = intent.names
     absent = set(wanted).intersection(GUARDED).difference(tools)
     if not absent:
         return "", False
     reasons = []
-    blocked = absent.intersection(excluded(question))
+    blocked = absent.intersection(denied)
     if blocked:
         reasons.append("本题排除了相关检查，未访问被排除的数据。")
         absent -= blocked
@@ -127,21 +130,48 @@ def missing_inputs(question, tools):
         if name in absent:
             reasons.append(f"未指定 --{flag}，无法{LABELS[name]}。")
     unavailable = not set(wanted).intersection(tools)
-    if balance_task(q) and {"get_motor_status", "get_imu_data"} <= absent:
+    if intent.kind == "balance" and {"get_motor_status", "get_imu_data"} <= absent:
         unavailable = True
     return "检测不到所需数据。" + "".join(reasons), unavailable
 
 
 def evidence_gap(data):
-    return ("错误" in data or bool(re.search(r"未采集|未启用|证据不足|无消息|未收到日志|未知|跨度不足|未检出可见记录",
-                                           str(data.get("状态", "")))))
+    fields = (v for k, v in data.items() if k not in {"来源", "采集时间", "说明"})
+    return ("错误" in data or all(value is None for value in fields)
+            or bool(re.search(r"未采集|未启用|证据不足|无消息|未收到日志|未知|跨度不足|未检出可见记录",
+                              str(data.get("状态", "")))))
+
+
+STATUS = re.compile(r"在线|离线|过热|故障|(?<!是否)(?:正常|异常)|运行中|已停止|"
+                    r"\b(?:online|offline|overheating|healthy|running|stopped)\b")
+MEASUREMENT = re.compile(r"\d\s*(?:°\s*[cf]|℃|摄氏度|度|%|[kmgt]i?b|hz)|"
+                         r"(?:温度|使用率|利用率|剩余|频率)\s*[为是:：]?\s*\d")
+
+
+def _volunteered_observation(answer, explanatory):
+    direct = re.search(r"你的|您的|当前|本机|实测|检测到|\b(?:your|measured)\b", answer)
+    if not direct and (explanatory or re.search(r"例如|举例|示例|假设|一般|通常|是否|\bexample\b", answer)):
+        return set()
+    if STATUS.search(answer) or MEASUREMENT.search(answer) or direct and re.search(r"\d|型号|可用", answer):
+        if re.search(r"机器人|关节|机械臂|\brobot\b", answer):
+            return {"diagnose_robot"}
+        return set(targets(answer) or pc_targets(answer))
+    return set()
 
 
 def check_observations(question, result):
-    q, _ = scope(question)
-    if is_concept(q) or not re.search("检查|检测|查看|体检|排查|诊断|查询|读一下|查一下|看看|查下", q):
-        return result["answer"]
-    wanted = set(objectives(q)) - {"search_knowledge"}
+    intent = analyze(question)
+    q = intent.text
+    current = re.search(r"实测|帮我检查|查看当前|查询当前|(?:我的|当前|现在|本机).{0,20}(?:多少|几度|如何了|是否正常)", q)
+    advice = not current and (intent.kind == "concept" or re.search(
+        r"(?:如何|怎样|怎么)(?!样|[？?]|$)|一般|通常|正常范围|举例|假设|算例|解释|讲解|编程|写.{0,20}(?:代码|脚本|函数)|"
+        r"\b(?:how (?:to|do|can|should)|what is an?|explain|write)\b", q))
+    wanted = set() if advice else set(intent.names) - {"search_knowledge"}
+    body = result["answer"].casefold()
+    if any("来源" in data for data in result["evidence"].values()):
+        body = body.rsplit("\n\n参考来源 · ", 1)[0]
+    if not wanted:
+        wanted = _volunteered_observation(body, advice)
     if not wanted:
         return result["answer"]
     observed = {n: data for (n, _), data in result["evidence"].items() if n in wanted}
@@ -154,6 +184,9 @@ def check_observations(question, result):
         unchecked.discard("read_robot_status")
     gaps.extend(f"{LABELS[name]} · 未执行" for name in sorted(unchecked))
     if not gaps:
+        if STATUS.search(body) or re.search(r"\d|摄氏度|型号|可用", body):
+            return report({n if n in DIAGNOSTICS or n in HOST else LABELS[n]: data
+                           for n, data in observed.items()})
         return result["answer"]
     available = [LABELS[name] for name, data in observed.items() if not evidence_gap(data)]
     summary = "本轮未取得足够的观测数据，无法确认完整状态。"
@@ -190,27 +223,40 @@ def balance_steps(observed):
     return checks
 
 
-def objectives(question, observed=None):
-    q, _ = scope(question)
-    tasks = analysis_tasks(q)
-    ops = targets(q)
+class Intent(NamedTuple):
+    text: str
+    restricted: bool
+    kind: str
+    names: tuple
+
+
+def analyze(question):
+    if isinstance(question, Intent):
+        return question
+    q, restricted = scope(question)
     if is_concept(q):
-        names = ["search_knowledge"]
-    elif tasks:
-        names = tasks
-    elif balance_task(q):
+        return Intent(q, restricted, "concept", ("search_knowledge",))
+    if tasks := analysis_tasks(q):
+        return Intent(q, restricted, "analysis", tuple(tasks))
+    if balance_task(q):
+        return Intent(q, restricted, "balance", tuple(balance_steps({})))
+    if ops := targets(q):
+        return Intent(q, restricted, "operations", tuple(ops))
+    if training_task(q):
+        return Intent(q, restricted, "training", ("inspect_training_run",))
+    if re.search("yolo|深度学习", q):
+        return Intent(q, restricted, "yolo", ("get_gpu_info", "get_python_env", "get_cpu_info",
+                                              "get_memory_info", "get_disk_info"))
+    if re.search("机器人|关节|机械臂|末端|canable|总线", q):
+        return Intent(q, restricted, "robot", ("read_robot_status", "diagnose_robot"))
+    return Intent(q, restricted, "pc", tuple(pc_targets(q)))
+
+
+def objectives(question, observed=None):
+    intent = analyze(question)
+    if intent.kind == "balance":
         return balance_steps(observed or {})
-    elif ops:
-        names = ops
-    elif training_task(q):
-        names = ["inspect_training_run"]
-    elif re.search("机器人|关节|机械臂|末端|canable|总线", q) and not re.search("yolo|深度学习", q):
-        names = ["read_robot_status", "diagnose_robot"]
-    elif re.search("yolo|深度学习", q):
-        names = ["get_gpu_info", "get_python_env", "get_cpu_info", "get_memory_info", "get_disk_info"]
-    else:
-        names = pc_targets(q)
-    return {name: LABELS.get(name, name) for name in names}
+    return {name: LABELS.get(name, name) for name in intent.names}
 
 
 def review(question, evidence, available):

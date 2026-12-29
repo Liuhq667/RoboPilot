@@ -46,7 +46,7 @@ class CaptureTests(unittest.TestCase):
             FRAME.rstrip(), b"\n", b"{}\n", b" " * capture.MAX_FRAME + FRAME, b"\xff\n",
             b'{"source":"ros2","driver":{"left":"ok"}}\n',
             b'{"driver":{"left":"ok","left":"timeout"}}\n',
-            b'{"driver":{"left":"sk-private-secret-value"}}\n',
+            b'{"driver":{"left":"sk-private-' + b'x' * 16 + b'"}}\n',
             b'{"driver":{"right_rad_s":NaN}}\n', b'{"logs":{"ERROR":1}}\n',
         ):
             with self.subTest(size=len(packet)), patch.object(capture, "_stdin_line", return_value=packet):

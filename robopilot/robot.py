@@ -1,10 +1,10 @@
 from contextlib import ExitStack
 from copy import deepcopy
-import json
-from pathlib import Path
 import socket
 from threading import Lock
 import time
+
+from .privacy import read_json, unique_keys
 
 
 SOURCES = {
@@ -17,27 +17,6 @@ JOINTS = ("L1", "L2", "L3", "L4", "R1", "R2", "R3", "R4", "H1", "H2")
 FLAGS = {"canable", *JOINTS}
 HANDS = {"configured_hand", "expected_hand"}
 LEVELS = ("OK", "WARN", "ERROR", "STALE")
-
-
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError
-        result[key] = value
-    return result
-
-
-def _file(path):
-    path = Path(path)
-    if (path.suffix.lower() != ".json" or str(path).startswith(("\\\\", "//"))
-            or path.is_symlink() or not path.is_file()):
-        raise ValueError
-    with path.open("rb") as stream:
-        payload = stream.read(8193)
-    if len(payload) > 8192:
-        raise ValueError
-    return json.loads(payload.decode("utf-8-sig"), object_pairs_hook=_unique)
 
 
 def _receive_ros():
@@ -85,7 +64,7 @@ def _ros_fields(message):
             continue
         if fields is not None or len(status.values) > len(FLAGS | HANDS):
             raise ValueError
-        fields = _unique((pair.key, pair.value) for pair in status.values)
+        fields = unique_keys((pair.key, pair.value) for pair in status.values)
         for key in fields.keys() & FLAGS:
             fields[key] = {"true": True, "false": False}[fields[key]]
     return fields or {}, counts
@@ -148,7 +127,7 @@ class Robot:
         if self.source == "off":
             return {"错误": "未配置关节数据源，未采集电机反馈，无法判断设备状态。"}
         if self.source == "file":
-            return _summary(_file(self.path))
+            return _summary(read_json(self.path, 8192))
         if self.source == "ros2":
             fields, counts = _ros_fields(_receive_ros())
             return {"ROS 2 分级": counts, **_summary(fields)}

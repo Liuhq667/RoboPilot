@@ -6,7 +6,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from .transport import ChatError, ENDPOINTS, post_chat, post_https, post_json, read_api_key, usage_fields
+from .transport import ChatError, ENDPOINTS, RequestNotSent, post_chat, post_https, post_json, read_api_key, usage_fields
 from .privacy import safe_text
 
 
@@ -143,10 +143,13 @@ def _vault(provider, action="read", key=None):
         raise ChatError(f"无法{operation}本机凭据，请检查项目的 pywin32 依赖。") from None
 
 
-def _validate(key):
+def _validate(key, provider=None):
     if not (isinstance(key, str) and 8 <= len(key) <= 512
             and key.isascii() and key.isprintable() and " " not in key):
         raise ChatError("密钥格式异常，未发起请求。")
+    detected = detect_provider(key)
+    if provider not in (None, "custom") and detected and detected != provider:
+        raise ChatError("密钥类型和所选服务不符，请核对服务商。")
     return key
 
 
@@ -154,7 +157,7 @@ def manage_key(provider, action):
     if provider not in PROVIDERS or action not in ("set", "delete"):
         raise ChatError("请用 --provider 明确指定一个内置服务。")
     label, variable, _ = PROVIDERS[provider]
-    key = _validate(read_api_key(label)) if action == "set" else None
+    key = _validate(read_api_key(label), provider) if action == "set" else None
     _vault(provider, action, key)
     result = "已保存或更新" if action == "set" else "已移除（或原本不存在）"
     return f"{label} 专用 Windows 凭据{result}。环境变量 {variable} 的优先级更高。"
@@ -192,15 +195,20 @@ class Client:
     _replay: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self):
-        _validate(self.key)
+        _validate(self.key, self.provider)
         if self.provider == "custom":
             self.base_url = validate_base_url(self.base_url)
             if not safe_text(self.base_url, self.key):
                 raise ChatError("地址中疑似含有密钥，已停止。")
         scope_for(self.provider, self.base_url)
+        self._binding = self.provider, self.base_url
         self.select_model(self.model)
         self.models = list(dict.fromkeys([*MODEL_OPTIONS.get(self.provider, ()), self.model]))
         self.connection_name = self.label
+
+    def ensure_endpoint(self):
+        if self._binding != (self.provider, self.base_url):
+            raise RequestNotSent("服务地址已更改，请重新添加 API。")
 
     def select_model(self, name):
         if not safe_text(name, self.key):
@@ -311,6 +319,7 @@ class Client:
         if not request.get("messages") or request["messages"][-1].get("role") != "tool":
             self.clear_reasoning()
         try:
+            self.ensure_endpoint()
             self.validate_thinking(self.thinking)
             if uses_responses(self.provider, self.model):
                 response, message = self._send_responses(request)

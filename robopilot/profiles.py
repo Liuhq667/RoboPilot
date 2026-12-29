@@ -39,7 +39,7 @@ def _decode(value):
 def _models(profile):
     cached = _decode(profile.pop("catalog"))
     checked = profile["catalog_checked"]
-    profile["verified"] = bool(profile["verified"] and cached and type(checked) is int and checked > 0)
+    profile["verified"] = bool(profile["verified"] == 1 and cached and type(checked) is int and checked > 0)
     profile["listed"] = cached if profile["verified"] else []
     profile["favorites"] = _decode(profile["favorites"])
     profile["successful"] = _decode(profile["successful"])
@@ -134,7 +134,7 @@ def _connection_names(rows):
 
 def _target(profile):
     scope = providers.scope_for(profile["provider"], profile["base_url"])
-    if not re.fullmatch("[a-f0-9]{32}", profile["id"]):
+    if not isinstance(profile["id"], str) or not re.fullmatch("[a-f0-9]{32}", profile["id"]):
         raise ChatError("已添加的连接编号无效。")
     return f"connections/{scope}/{profile['id']}"
 
@@ -252,7 +252,7 @@ class ProfileStore:
             raise ChatError("无法载入连接清单，原文件已保留。请检查目录权限和旧版数据库。") from None
 
     @contextmanager
-    def _db(self):
+    def _db(self, *, write=False):
         if self.path is None:
             raise ChatError("无法定位 Windows 用户目录，未保存连接。请检查 LOCALAPPDATA。")
         if self._linux_default:
@@ -274,6 +274,8 @@ class ProfileStore:
                                   ("favorites", "TEXT DEFAULT '[]'"), ("successful", "TEXT DEFAULT '[]'")):
                     if col not in columns:
                         db.execute(f"ALTER TABLE connections ADD COLUMN {col} {kind}")
+                if write:
+                    db.execute("BEGIN IMMEDIATE")
                 yield db
         except (OSError, sqlite3.Error):
             raise ChatError("本机连接目录无法访问，请检查当前用户权限。") from None
@@ -301,84 +303,81 @@ class ProfileStore:
                 return item
         raise ChatError("此连接已被移除，请重新选择。")
 
+    @staticmethod
+    def _entry(db, identifier, client=None):
+        row = db.execute("SELECT id,provider,base_url,favorites,successful FROM connections WHERE id=?",
+                         (identifier,)).fetchone()
+        if not row:
+            raise ChatError("此连接已被移除，请重新选择。")
+        if client and (row["provider"], row["base_url"]) != (client.provider, client.base_url):
+            raise ChatError("服务地址已更改，请重新添加 API。")
+        return row
+
     def delete(self, identifier):
-        entry = self._get(identifier)
-        with self._db() as db:
+        with self._db(write=True) as db:
+            entry = self._entry(db, identifier)
             db.execute("DELETE FROM connections WHERE id=?", (identifier,))
             providers._vault(_target(entry), "delete")
 
-    def _save(self, client, name):
-        profile = {"id": uuid4().hex, "name": name, "provider": client.provider,
-                   "model": client.model, "base_url": client.base_url,
-                   "catalog": json.dumps(client.listed), "verified": int(client.verified),
-                   "catalog_checked": client.catalog_checked, "last_used": time.time_ns()}
-        target = _target(profile)
+    def _save(self, client, name, *, replaced=False):
+        identifier = client.profile_id or uuid4().hex
+        target = _target(dict(id=identifier, provider=client.provider, base_url=client.base_url))
         written = False
         try:
-            with self._db() as db:
-                db.execute("BEGIN IMMEDIATE")
-                rows = [dict(row) for row in db.execute("SELECT name FROM connections ORDER BY rowid")]
-                profile["name"] = _unique_name(name, _connection_names(rows))
-                db.execute("INSERT INTO connections(id,name,provider,model,base_url,catalog,verified,catalog_checked,last_used) "
-                           "VALUES (:id,:name,:provider,:model,:base_url,:catalog,:verified,:catalog_checked,:last_used)",
-                           profile)
-                providers._vault(target, "set", client.key)
-                written = True
-                if providers._vault(target) != client.key:
-                    raise ChatError("本机凭据写入后未能读回，连接未保存。请检查系统凭据存储后重试。")
+            with self._db(write=True) as db:
+                if client.profile_id:
+                    self._entry(db, identifier, client)
+                    db.execute("UPDATE connections SET name=?,model=?,last_used=? WHERE id=?",
+                               (name, client.model, time.time_ns(), identifier))
+                else:
+                    rows = [dict(row) for row in db.execute("SELECT name FROM connections ORDER BY rowid")]
+                    name = _unique_name(name, _connection_names(rows))
+                    db.execute("INSERT INTO connections(id,name,provider,model,base_url,last_used) VALUES(?,?,?,?,?,?)",
+                               (identifier, name, client.provider, client.model, client.base_url, time.time_ns()))
+                if replaced:
+                    if providers._vault(target):
+                        raise ChatError("另一窗口已补回此连接的凭据，请重新选择。")
+                    db.execute("UPDATE connections SET favorites='[]',successful='[]' WHERE id=?", (identifier,))
+                if client.verified or replaced or not client.profile_id:
+                    self._write_catalog(db, client, identifier)
+                if replaced or not client.profile_id:
+                    providers._vault(target, "set", client.key)
+                    written = True
+                    if providers._vault(target) != client.key:
+                        raise ChatError("本机凭据写入后未能读回，连接未保存。请检查系统凭据存储后重试。")
         except ChatError:
             if written:
                 providers._vault(target, "delete")
             raise
-        client.profile_id = profile["id"]
-        client.connection_name = profile["name"]
-
-    def _bound_entry(self, client):
-        entry = self._get(client.profile_id)
-        if (entry["provider"], entry["base_url"]) != (client.provider, client.base_url):
-            raise ChatError("服务地址已更改，请重新添加 API。")
-        return entry
-
-    def _update(self, client, name, *, replaced=False):
-        self._bound_entry(client)
-        with self._db() as db:
-            db.execute("UPDATE connections SET name=?,model=?,last_used=? WHERE id=?",
-                       (name, client.model, time.time_ns(), client.profile_id))
-            if replaced:
-                db.execute("UPDATE connections SET favorites='[]',successful='[]' WHERE id=?", (client.profile_id,))
-            if client.verified or replaced:
-                self._write_catalog(db, client)
+        client.profile_id = identifier
+        client.connection_name = name
 
     @staticmethod
-    def _write_catalog(db, client):
+    def _write_catalog(db, client, identifier):
         db.execute("UPDATE connections SET catalog=?,verified=?,catalog_checked=? WHERE id=?",
-                   (json.dumps(client.listed), int(client.verified), client.catalog_checked, client.profile_id))
+                   (json.dumps(client.listed), int(client.verified), client.catalog_checked, identifier))
 
     def remember(self, client, *, success=False):
         model = providers.validate_model(client.model)
         if not safe_text(model, client.key):
             raise ChatError("型号不适合保存。")
-        persistent = client.profile_id and getattr(client, "persist_choice", True)
-        if persistent:
-            self._bound_entry(client)
-        previous = getattr(client, "successful", [])
-        if success and model not in previous:
-            client.successful = [*previous, model]
-        if not persistent:
+        if not (client.profile_id and getattr(client, "persist_choice", True)):
+            if success and model not in client.successful:
+                client.successful.append(model)
             return
-        with self._db() as db:
+        with self._db(write=True) as db:
+            row = self._entry(db, client.profile_id, client)
             db.execute("UPDATE connections SET model=?,last_used=? WHERE id=?",
                        (model, time.time_ns(), client.profile_id))
             if success:
-                row = db.execute("SELECT successful FROM connections WHERE id=?", (client.profile_id,)).fetchone()
-                if row:
-                    client.successful = list(dict.fromkeys([*_decode(row[0]), model]))
-                    db.execute("UPDATE connections SET successful=? WHERE id=?",
-                               (json.dumps(client.successful), client.profile_id))
+                successful = list(dict.fromkeys([*_decode(row["successful"]), model]))
+                db.execute("UPDATE connections SET successful=? WHERE id=?",
+                           (json.dumps(successful), client.profile_id))
+        if success:
+            client.successful = successful
 
     def toggle_favorite(self, identifier, model):
-        with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self._db(write=True) as db:
             row = db.execute("SELECT * FROM connections WHERE id=?", (identifier,)).fetchone()
             if not row or model not in candidate_models(_models(dict(row))):
                 raise ChatError("模型清单已变更，请重新打开模型列表。")
@@ -393,11 +392,13 @@ class ProfileStore:
     def refresh(self, client):
         persistent = client.profile_id and getattr(client, "persist_choice", True)
         if persistent:
-            client.favorites = self._bound_entry(client)["favorites"]
+            with self._db() as db:
+                client.favorites = _decode(self._entry(db, client.profile_id, client)["favorites"])
         count = _load_catalog(client)
         if persistent:
-            with self._db() as db:
-                self._write_catalog(db, client)
+            with self._db(write=True) as db:
+                self._entry(db, client.profile_id, client)
+                self._write_catalog(db, client, client.profile_id)
         return count
 
     def pick(self, identifier, model):
@@ -410,14 +411,13 @@ class ProfileStore:
     def _connection_form(form):
         key = form.pop("api_key", "")
         provider, url = form.get("provider"), form.get("base_url")
-        detected = providers.detect_provider(key)
         if provider == "auto":
-            provider = detected
+            provider = providers.detect_provider(key)
         if provider not in (*providers.PROVIDERS, "custom"):
             raise ChatError("无法唯一识别服务商，请选择后再添加。")
         if provider == "custom":
             url = providers.validate_base_url(url)
-        elif url or (detected and detected != provider):
+        elif url:
             raise ChatError("密钥类型和所选服务不符，请核对服务商。")
         save = sys.platform == "win32" or (sys.platform == "linux" and form.get("save") is True)
         choice = dict(provider=provider, base_url=url, model=form.get("model"),
@@ -520,13 +520,5 @@ class ProfileStore:
             return client
         name = name or client.connection_name[:64]
         _name(name, client.key)
-        client.connection_name = name
-        if selected:
-            if missing:
-                providers._vault(_target(selected), "set", client.key)
-                if providers._vault(_target(selected)) != client.key:
-                    raise ChatError("本机凭据未能保存，请重试。")
-            self._update(client, name, replaced=missing)
-        else:
-            self._save(client, name)
+        self._save(client, name, replaced=missing)
         return client

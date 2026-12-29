@@ -2,12 +2,13 @@ from contextlib import ExitStack, contextmanager
 import getpass
 import http.client
 import json
-import re
 import ssl
 import sys
 from urllib.parse import urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment
 import warnings
+
+from .privacy import safe_text, training_record
 
 
 class ChatError(Exception):
@@ -89,7 +90,27 @@ ERRORS = {
 
 
 def contains_secret(text, key):
-    return key in text or bool(re.search(r"(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{12,}", text))
+    return not safe_text(text, json.dumps(key)[1:-1])
+
+
+def _has_training_rows(request):
+    pending = [request]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            pending.extend(value)
+        elif isinstance(value, str) and training_record(value):
+            return True
+    return False
+
+
+def serialize_request(request):
+    try:
+        return json.dumps(request, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        raise RequestNotSent("请求内容的格式异常，未发送。") from None
 
 
 ENDPOINTS = {
@@ -111,9 +132,9 @@ def post_chat(request, key, *, provider="deepseek"):
 
 
 def post_json(request, key, host, path):
-    payload = json.dumps(request, ensure_ascii=False)
-    if contains_secret(payload, key):
-        raise RequestNotSent("消息疑似含有密钥，已拦截，本轮未发送。")
+    payload = serialize_request(request)
+    if contains_secret(payload, key) or training_record(payload) or _has_training_rows(request):
+        raise RequestNotSent("消息疑似含有密钥或训练记录，已拦截，本轮未发送。")
 
     headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
     body = payload.encode("utf-8")
@@ -126,7 +147,10 @@ def post_json(request, key, host, path):
             if reply.status != 200:
                 hint = ERRORS.get(reply.status, "请求未成功，请核对网络和官方服务状态。")
                 raise ChatError(f"HTTP {reply.status}  {hint}", reply.status)
-            data = json.loads(reply.read(2_000_000))
+            raw = reply.read(2_000_001)
+            if len(raw) > 2_000_000:
+                raise ChatError("服务返回内容过大，已停止处理。")
+            data = json.loads(raw)
             if not isinstance(data, dict):
                 raise ValueError
             return data
@@ -184,10 +208,12 @@ def _validate_chat(data, request, key):
         message = choice["message"]
         if contains_secret(json.dumps(message, ensure_ascii=False), key):
             raise ChatError("回复疑似含有密钥，已停止显示。")
+        if message.get("role") != "assistant":
+            raise ChatError("服务返回了无效的消息角色，已停止。")
         calls = message.get("tool_calls")
         if calls or reason == "tool_calls":
             if (not request.get("tools") or request.get("tool_choice") == "none"
-                    or reason not in (None, "tool_calls") or message.get("role") != "assistant"
+                    or reason not in (None, "tool_calls")
                     or not isinstance(calls, list) or not calls
                     or not isinstance(message.get("content"), (str, type(None)))):
                 raise ChatError("收到意外的工具请求，本轮已停止。")

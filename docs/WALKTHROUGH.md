@@ -22,7 +22,7 @@ Ubuntu 运行 `./robopilot-ubuntu.sh --plain`，Windows 打开 [RoboPilot.cmd](.
 
 ## 2. 看懂一次工具调用
 
-打开 [graph.py](../robopilot/graph.py) 的 `build_graph`。LangGraph 在这里决定接下来运行哪段代码，`State` 是这些代码共享的本题数据。重点看 `pending` 里待执行的调用，以及 `evidence` 里实际取得的结果。
+打开 [graph.py](../robopilot/graph.py) 的 `run_turn`。本地决策直接调用四个步骤，在线决策由 `build_graph` 提供可复用的 LangGraph 执行图。每次提问重新创建 `State`。重点看 `pending` 里待执行的调用，以及 `evidence` 里实际取得的结果。
 
 磁盘查询通常先选择 `get_disk_info`，拿到结果后再决定是否结束。用 `/trace` 区分决策轮数和工具调用次数。一轮决策可以选多个工具，也可以直接给出结论。离线决策不消耗模型额度。
 

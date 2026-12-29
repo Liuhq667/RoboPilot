@@ -276,6 +276,41 @@ class Profiles(unittest.TestCase):
         self.assertEqual(self.store.profiles(), [])
         self.assertEqual(self.vault.call_args.args[1], "delete")
 
+    def test_restore_failed_readback_does_not_leave_a_credential(self):
+        self.store.connect(CUSTOM)
+        self.keys.clear()
+        entry, = self.store.profiles()
+
+        def unreadable(target, action="read", key=None):
+            if action != "read":
+                self.fake_vault(target, action, key)
+
+        self.vault.side_effect = unreadable
+        with self.assertRaises(ChatError):
+            self.store.connect(dict(entry, save=True))
+        self.assertFalse(self.keys)
+        self.assertEqual(self.store.profiles(), [entry])
+
+    def test_restore_rechecks_connection_after_discovery(self):
+        self.store.connect(CUSTOM)
+        entry, = self.store.profiles()
+        self.keys.clear()
+        self.discover.side_effect = lambda client: self.store.delete(entry["id"])
+        with self.assertRaises(ChatError):
+            self.store.connect(dict(entry, save=True))
+        self.assertFalse(self.keys)
+        self.assertFalse(self.store.profiles())
+
+    def test_restore_does_not_overwrite_concurrent_repair(self):
+        self.store.connect(CUSTOM)
+        entry, = self.store.profiles()
+        target, = self.keys
+        self.keys.clear()
+        self.discover.side_effect = lambda client: self.keys.update({target: "another-test-value"})
+        with self.assertRaises(ChatError):
+            self.store.connect(dict(entry, save=True))
+        self.assertEqual(self.keys[target], "another-test-value")
+
     def test_restart_and_other_computer(self):
         a = self.store.connect(CUSTOM)
         self.assertNotIn(a.key.encode(), self.path.read_bytes())

@@ -116,6 +116,29 @@ class ProjectFilesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             source.read_model(scan, "link/model.xml")
 
+    def test_files_that_grow_after_inventory_cannot_bypass_project_byte_budget(self):
+        small = self.write("a.py", "a")
+        self.write("b.py", "b")
+        with patch.object(source, "MAX_BYTES", 2):
+            index = source.inventory(self.root)
+            small.write_text("oversized")
+            with self.assertRaises(ValueError):
+                source.read_text(index, "a.py")
+
+    def test_streaming_scan_refuses_replaced_folder_and_file_links(self):
+        external = self.write("../outside/other.py")
+        inner = self.write("src/other.py")
+        first = self.write("main.py")
+        index = source.inventory(self.root)
+        try:
+            first.unlink()
+            first.hardlink_to(external)
+            inner.parent.rename(self.root / "original")
+            inner.parent.symlink_to(external.parent, target_is_directory=True)
+        except OSError:
+            self.skipTest("需要本机链接支持")
+        self.assertEqual(dict(source.sources(index)), {"main.py": None, "src/other.py": None})
+
     def test_limits_and_binary_recheck(self):
         file = self.write("train.py", "ok")
         index = source.inventory(self.root)

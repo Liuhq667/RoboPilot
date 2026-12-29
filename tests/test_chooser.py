@@ -13,7 +13,7 @@ from robopilot.chooser import BLOCKED, ConnectionPanel, ConnectionRequest
 from robopilot.transport import ChatError, ENDPOINTS
 
 
-KEY = "sk-proj-fictional-only"
+KEY = "sk-proj-" + "x" * 14
 PROFILES = [
     {"id": "p1", "name": "实验 [red]", "provider": "custom",
      "model": "org/vision", "base_url": "https://api.example.com/v1"},
@@ -84,7 +84,7 @@ class ChooserTests(unittest.IsolatedAsyncioTestCase):
         app = Harness(PROFILES, add=True, probe=probe)
         async with app.run_test() as pilot:
             panel = app.panel
-            panel.key.value = "sk-unassigned-example"
+            panel.key.value = "sk-" + "x" * 18
             await pilot.click("#test")
             await pilot.click("#confirm")
             self.assertIn("手动选择", app.view())

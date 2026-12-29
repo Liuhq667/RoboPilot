@@ -1,0 +1,24 @@
+baseline = "hardware/Project/experiments/h10_loop"
+batches = "handoff_results"
+baseline_tables = ["base", "eval", "confirm"]
+batch_tables = ["cem", "climb", "eval", "confirm", "test", "higher", "frozen"]
+
+[batch_types]
+stairs = "stairs"
+50mm = "50mm"
+short = "ars"
+ars = "ars"
+
+[tables]
+base = ["平衡基线", "training/rounds.csv"]
+rounds = ["训练记录", "training/rounds.csv"]
+ars = ["平衡短训", "training/rounds.csv"]
+stairs = ["台阶", "training/rounds.csv"]
+50mm = ["高台阶", "training/rounds.csv"]
+cem = ["动作搜索", "cem/rounds.csv"]
+climb = ["爬升课程", "climb/rounds.csv"]
+eval = ["平衡对照", "evaluation/metrics.csv"]
+confirm = ["独立种子复核", "confirmation/summary.csv"]
+test = ["台阶测试", "test/summary.csv"]
+higher = ["高度测试", "higher/summary.csv"]
+frozen = ["冻结策略评测", "frozen/metrics.csv"]

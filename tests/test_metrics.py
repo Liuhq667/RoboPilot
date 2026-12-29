@@ -27,7 +27,8 @@ class MetricsTests(unittest.TestCase):
                 self.assertIn("未指定", inspect_metrics(kind=kind)["错误"])
                 demo = Path(__file__).parent / "fixtures" / (kind + ".csv")
                 report = inspect_metrics(demo, kind=kind)
-                self.assertEqual(report["类型"], kind.upper())
+                expected = "YOLO" if kind == "yolo" else "PPO 兼容格式（算法未确认）"
+                self.assertEqual(report["类型"], expected)
                 self.assertEqual(report["记录数"], 8)
                 self.assertEqual("本地训练曲线", report["来源"])
                 self.assertIn(issue, str(report["待复核"]))
@@ -35,6 +36,32 @@ class MetricsTests(unittest.TestCase):
                 self.assertEqual(inspect_metrics(demo), report)
         self.assertEqual(inspect_metrics(), inspect_metrics(kind="ppo"))
         self.assertIn("错误", inspect_metrics(kind="private"))
+
+    def test_shared_metrics_never_identify_an_algorithm(self):
+        for column in ("mean_return", "mean_reward", "eval/mean_return", "rollout/ep_rew_mean",
+                       "fall_rate", "train/approx_kl", "clip_fraction", "entropy_loss",
+                       "train/value_loss", "explained_variance"):
+            for kind in ("auto", "ppo"):
+                with self.subTest(column=column, kind=kind):
+                    report = self.analyze(f"step,{column}\n1,0.2\n2,0.4\n", kind)
+                    self.assertEqual(report["类型"], "强化学习（算法未确认）")
+                    self.assertEqual(report["横轴"], "step 1 → 2")
+                    self.assertEqual(len(report["指标"]), 1)
+                    self.assertNotIn("PPO", str(report))
+                    if kind == "ppo":
+                        self.assertIn("无法核实指定算法", report["限制"])
+
+    def test_incomplete_or_unreliable_optimization_pairs_stay_generic(self):
+        header = "step,mean_return,train/approx_kl,train/clip_fraction\n"
+        for values in ("1,5,,\n", "1,5,.01,\n2,6,,.02\n",
+                       "1,5,.01,5\n", "1,5,.01,.2\n2,6,NaN,.3\n"):
+            with self.subTest(values=values):
+                report = self.analyze(header + values)
+                self.assertEqual(report["类型"], "强化学习（算法未确认）")
+                self.assertIn("回报", str(report["指标"]))
+        report = self.analyze("step,approx_kl,clip_fraction\n1,0,0\n")
+        self.assertEqual(report["类型"], "PPO 兼容格式（算法未确认）")
+        self.assertIn("不能确认", report["限制"])
 
     def test_yolo_padded_header_and_best_epoch(self):
         report = self.analyze(" epoch , metrics/mAP50-95(B) ,private\n"
