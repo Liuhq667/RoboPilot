@@ -100,7 +100,7 @@ class OperationsTests(unittest.TestCase):
 
     def test_only_read_only_tools_registered(self):
         s = self.session()
-        host = {"get_cpu_info", "get_memory_info", "get_gpu_info", "get_python_env", "get_disk_info",
+        host = {"get_system_info", "get_cpu_info", "get_memory_info", "get_gpu_info", "get_python_env", "get_disk_info",
                 "get_skill", "search_knowledge", "get_cpu_temperature", "get_serial_status",
                 "get_error_logs", "get_system_logs"}
         extra = {"get_oom_logs", "get_kernel_logs", "get_boot_logs"}

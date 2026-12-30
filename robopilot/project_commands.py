@@ -16,7 +16,7 @@ class Request:
 
 RL = re.compile(r"强化学习|(?<![a-z0-9])(?:rl|mujoco|ars|rllib|sb3|gymnasium)(?![a-z0-9])", re.I)
 SUBJECT = re.compile(r"项目|工程|代码库|仓库|源码|训练代码|我的代码|这个代码|目录|\b(?:repo(?:sitory)?|project)\b", re.I)
-DENY = re.compile(r"(?:不(?:要|需要|用)?|禁止|别|无需)(?:再|去|帮我|自动|直接|擅自)*(?:读|检查|分析|查|扫描|访问|看|探索|探查|识别|打开|加载)")
+DENY = re.compile(r"(?:不(?:要|需要|用)?|禁止|别|无需|请勿|勿|不允许|不许|不得|不准)(?:再|去|帮我|自动|直接|擅自)*(?:读|检查|分析|查|扫描|访问|看|探索|探查|识别|打开|加载)")
 CONCEPT = re.compile(r"什么是|原理|概念|怎么搭建|如何搭建|如何安装|环境设计|如何选择|有哪些框架|框架有哪些")
 LOCAL_PATH = re.compile(r"""(?:["'“]((?:~/|/|[A-Za-z]:[\\/])[^"'”\n]+)["'”]|(?<![a-zA-Z0-9_:/])((?:~/|/|[A-Za-z]:[\\/])[^\s，,。；;？?]+))""")
 
@@ -50,7 +50,9 @@ def query(text):
     rl = RL.search(text)
     if not (source or rl or path or re.search("用的(?:是)?什么框架|用了什么框架|用了什么算法", text)):
         return None
-    scoped = re.sub(r"(?:不要|别|禁止|无需)(?:读(?:取)?|访问|看)(?:我的)?(?:训练数据|训练记录|权重|密钥)", "", text)
+    scoped = re.sub(r"(?:不要|别|禁止|无需|请勿|勿|不允许|不许|不得|不准)(?:读(?:取)?|访问|看)(?:我的)?(?:训练数据|训练记录|权重|密钥)", "", text)
+    if not (path or source) and planning.rl_request(planning.scope(text)[0]) == "rl_capacity":
+        return None
     if DENY.search(scoped):
         return Request("skip")
     if not path and planning.analysis_tasks(text.casefold()) and not re.search("源码|框架|算法|训练入口", text):

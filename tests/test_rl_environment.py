@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from robopilot import h10, rl_environment
+from robopilot import h10, pc_tools, planning, rl_environment
 from robopilot.providers import Client
 from robopilot.session import Session
 
@@ -130,3 +130,92 @@ class EnvironmentChecks(unittest.TestCase):
         text = self.s.ask(QUESTION)
         self.assertNotIn("private-marker", text + self.s.ask("/evidence"))
         self.assertNotIn("ARS 核心依赖可导入", text)
+
+
+class CapacityTests(unittest.TestCase):
+    def setUp(self):
+        self.client = Client("openai", "test", "test", "unit-test-placeholder")
+        self.client.send = Mock(side_effect=AssertionError("capacity is local"))
+        self.s = Session(self.client, db=":memory:", save_history=True, training="forbidden.json",
+                         metrics="forbidden.csv", project_root="forbidden")
+        self.addCleanup(self.s.close)
+        self.data = {
+            "get_cpu_info": {"型号": "fixture CPU", "逻辑处理器数": 8},
+            "get_memory_info": {"当前可用内存 (GiB)": 9.25},
+            "get_disk_info": {"根文件系统": {"剩余空间 (GiB)": 41.75}},
+            "get_gpu_info": {"显示适配器": [{"型号": "demo GPU", "空闲显存 (GiB)": 4.25}],
+                             "PyTorch CUDA 可用": False},
+            "get_python_env": {"Python 版本": "3.11.3", "当前环境包版本": {"numpy": "2.1.1"}},
+        }
+        self.readers = {name: Mock(return_value=data) for name, data in self.data.items()}
+        self.enterContext(patch.dict(pc_tools.TOOLS, {n: (fn, n) for n, fn in self.readers.items()}))
+        for target in ("tools.inspect_training_run", "tools.inspect_metrics", "project_scan.explore", "h10._tables"):
+            self.enterContext(patch("robopilot." + target, side_effect=AssertionError("no files")))
+
+    def test_hardware_question_never_opens_project_or_training_data(self):
+        for q in ("你觉得我电脑可以进行强化学习吗", "我的电脑能跑 PPO 吗", "我这台电脑能否运行强化学习",
+                  "这台机器适合做深度强化学习吗", "/check 这配置跑 RL 够用吗",
+                  "我的电脑性能足够做强化学习吗", "我这台电脑能运行强化学习吗",
+                  "我想在电脑上做强化学习", "我的电脑可以做强化学习吗，请勿读取我的训练数据",
+                  "我的电脑做强化学习怎么样", "我想做强化学习，帮我看看电脑配置",
+                  "想入门强化学习，这台电脑够用吗", "我电脑能做强化学习吗，不要读取训练数据",
+                  "Can my laptop run reinforcement learning?", "这台主机跑得动强化学习吗"):
+            with self.subTest(q=q):
+                answer = self.s.ask(q)
+                self.assertNotIn("--training", answer)
+                self.assertIn("可以先", answer)
+                for word in ("CPU", "9.25", "41.75", "4.25", "3.11.3", "CUDA 不可用", "未启动训练"):
+                    self.assertIn(word, answer)
+                self.assertEqual({n for n, _ in self.s.last["evidence"]}, set(self.data))
+                self.assertIn("仅本地", self.s.usage_line())
+        self.assertFalse(self.s.turns)
+        self.assertFalse(self.s.memory.sessions())
+        self.client.send.assert_not_called()
+
+    def test_plan_denial_and_repeated_measurements(self):
+        q = "我的电脑能跑强化学习吗"
+        self.assertIn("get_memory_info", self.s.ask("/plan " + q))
+        for reader in self.readers.values():
+            reader.assert_not_called()
+        answer = self.s.ask(q + "，不要检查显卡")
+        self.assertIn("9.25", answer)
+        self.assertNotIn("demo GPU", answer)
+        self.readers["get_gpu_info"].assert_not_called()
+        self.data["get_memory_info"]["cgroup"] = {"距限额余量 (GiB)": 0}
+        self.data["get_gpu_info"]["PyTorch CUDA 可用"] = True
+        self.data["get_gpu_info"]["CUDA 驱动可枚举设备数"] = 1
+        changed = self.s.ask(q)
+        self.assertIn("余量不足", changed)
+        self.assertIn("CUDA 可用", changed)
+        self.assertIn("驱动能枚举", changed)
+        self.assertNotIn("可以先", changed)
+        self.readers["get_memory_info"].return_value = {"错误": "读取失败"}
+        missing = self.s.ask(q)
+        self.assertNotIn("可以先", missing)
+        self.assertIn("无法判断", missing)
+        self.assertNotIn("9.25", missing)
+        self.client.send.assert_not_called()
+
+    def test_restricted_checks_do_not_expand_or_reuse_a_prior_local_assessment(self):
+        self.s.ask("只看显卡能否做强化学习")
+        self.assertEqual(set(self.s.last["evidence"]), {("get_gpu_info", "{}")})
+        self.client.send.side_effect = None
+        self.client.send.return_value = {"role": "assistant", "content": "你好"}
+        self.s.ask("你好")
+        self.assertNotIn("demo GPU", str(self.client.send.call_args))
+        self.assertNotIn("inspect_training_run", str(self.client.send.call_args))
+        self.s.ask("什么是强化学习？")
+        self.s.ask("举个例子")
+        self.assertIn("什么是强化学习", str(self.client.send.call_args))
+
+    def test_records_advice_and_environment_are_different_requests(self):
+        for q in ("我的强化学习训练情况如何", "检查PPO", "分析我的训练摘要"):
+            self.assertEqual(planning.analyze(q).kind, "training")
+        self.assertEqual(planning.analyze("我的 PPO 训练曲线怎么样").kind, "analysis")
+        for q in ("检查我的强化学习环境", "帮我检查我电脑的强化学习环境"):
+            self.assertIn("inspect_rl_environment", self.s.ask("/plan " + q))
+        for q in ("强化学习怎么入门", "我做强化学习训练需要什么配置", "什么是强化学习",
+                  "我想做强化学习", "你会强化学习吗", "给我讲讲强化学习", "我需要什么样的电脑才能做强化学习"):
+            self.assertEqual(planning.analyze(q).kind, "concept", q)
+        for reader in self.readers.values():
+            reader.assert_not_called()

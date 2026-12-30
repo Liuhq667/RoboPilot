@@ -120,6 +120,8 @@ class Session:
     def usage_line(self):
         if not self.client:
             return ""
+        if self.last and self.last.get("local_assessment"):
+            return "仅本地评估，未调用在线模型"
         if self.last and not self.last.get("online") and (
                 planning.PRIVATE_TOOLS | {"inspect_project"} | {a.tool for a in self.adapters}
         ).intersection(self.last.get("checklist", {})):

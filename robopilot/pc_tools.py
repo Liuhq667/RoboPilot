@@ -74,6 +74,25 @@ def _core_count():
     return count or None
 
 
+def get_system_info():
+    def field(value):
+        return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,95}", value) else None
+
+    info = {"来源": "助手所在主机", "操作系统": field(platform.system()), "架构": field(platform.machine())}
+    if sys.platform == "linux":
+        info["操作系统"] = "Linux"
+        info["内核版本"] = field(platform.release())
+        try:
+            release = platform.freedesktop_os_release()
+        except (OSError, ValueError):
+            release = {}
+        info["发行版"] = field(release.get("ID"))
+        info["发行版版本"] = field(release.get("VERSION_ID"))
+    else:
+        info["系统版本"] = field(platform.release())
+    return info
+
+
 def get_cpu_info():
     if not _kernel and sys.platform == "linux":
         return _linux_cpu()

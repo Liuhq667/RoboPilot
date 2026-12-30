@@ -1,10 +1,12 @@
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from robopilot import operations, planning
+from robopilot import operations, pc_tools, planning
 from robopilot.operations import Sources
+from robopilot.providers import Client
 from robopilot.session import Session
 from robopilot.system_tools import SystemTools
+from tests.test_graph import call, message
 
 
 class UbuntuRoutes(TestCase):
@@ -107,3 +109,79 @@ class UbuntuRoutes(TestCase):
                 "get_memory_info": (lambda: {"当前可用内存 (GiB)": 2, "Swap 已用 (GiB)": 0}, "内存")}):
             answer = self.session.ask("只看内存")
             self.assertLess(answer.index("当前可用内存"), answer.index("Swap"))
+
+    def test_host_overview_includes_os_without_widening_focused_queries(self):
+        expected = {"get_system_info", "get_cpu_info", "get_memory_info", "get_disk_info"}
+        for q in ("帮我检查一下我的ubuntu系统", "检查一下我的 Ubuntu 系统", "看看我的 Linux 系统",
+                  "帮我检查一下系统", "我的 Ubuntu 系统状态如何", "检查 Windows 系统",
+                  "看看这个 Arch Linux 系统有没有问题", "检查这台 Ubuntu 22.04 LTS 系统",
+                  "检查一下我的 Example Linux 41 系统"):
+            self.assertEqual(set(planning.objectives(q)), expected, q)
+        for q, name in (("检查 Ubuntu 系统的内存", "get_memory_info"),
+                        ("帮我检查我的ubuntu系统日志", "get_system_logs"),
+                        ("只检查 ubuntu 版本", "get_system_info"),
+                        ("帮我检查我的ubuntu系统，只看磁盘", "get_disk_info"),
+                        ("Ubuntu 系统怎么安装", "search_knowledge")):
+            self.assertEqual(list(planning.objectives(q)), [name], q)
+        self.assertFalse(planning.objectives("帮我写一份 Ubuntu 系统的介绍"))
+        self.assertNotIn("get_system_info", planning.objectives("检查机器人系统状态"))
+        self.assertEqual(set(planning.objectives("查看 Ubuntu 系统版本和内存")), {"get_system_info", "get_memory_info"})
+
+    def test_distribution_is_measured_independently_of_the_question(self):
+        question = "/check 只检查 Ubuntu 版本"
+        for name, version in (("debian", "13"), ("exampleos", "41.7")):
+            with patch("platform.freedesktop_os_release", return_value={"ID": name, "VERSION_ID": version}):
+                answer = self.session.ask(question)
+                self.assertIn(name, answer)
+                self.assertIn(version, answer)
+                self.assertNotIn("ubuntu", answer.casefold())
+                self.assertEqual(set(self.session.last["evidence"]), {("get_system_info", "{}")})
+
+    def test_os_info_only_exposes_selected_release_fields(self):
+        release = {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "private-machine-marker"}
+        with patch("platform.freedesktop_os_release", return_value=release), \
+                patch("platform.release", return_value="6.8.0-generic"), \
+                patch("platform.node", side_effect=AssertionError):
+            result = pc_tools.get_system_info()
+        self.assertIn("ubuntu", str(result).lower())
+        self.assertIn("24.04", str(result))
+        self.assertIn("6.8.0-generic", str(result))
+        self.assertNotIn("private-machine-marker", str(result))
+        with patch("platform.freedesktop_os_release", side_effect=OSError):
+            self.assertIn("Linux", str(pc_tools.get_system_info()))
+
+    def test_live_ubuntu_check_uses_current_readings_instead_of_claimed_logs(self):
+        q = "帮我检查一下我的ubuntu系统"
+        client = Client("openai", "test", "test", "unit-test-placeholder")
+        session = Session(client, db=":memory:")
+        self.addCleanup(session.close)
+        fake = {"role": "assistant", "content": "当前系统日志正常，没有错误。"}
+        names = ["get_cpu_info", "get_memory_info", "get_gpu_info", "get_disk_info", "get_python_env"]
+        client.send = Mock(side_effect=[message(call(names[0]), call(names[1], cid="2")),
+                                       message(*(call(n, cid=n) for n in names[2:])), fake, fake])
+        tools = {k: (lambda: {"示例读数": 12.75}, k) for k in names}
+        with patch.dict(pc_tools.TOOLS, tools):
+            self.assertIn("get_system_info", session.ask("/plan " + q))
+            answer = session.ask(q)
+            self.assertEqual((session.last["rounds"], len(session.last["evidence"])), (3, 5))
+            self.assertIn("12.75", answer)
+            self.assertIn("未执行", answer)
+            self.assertNotIn("日志正常", answer)
+            self.assertIn("未取得", session.ask(q))
+            self.assertFalse(session.last["evidence"])
+            before = client.send.call_count
+            local = session.ask("/check " + q)
+            self.assertIn("12.75", local)
+            self.assertIn("Linux", local)
+            self.assertEqual(client.send.call_count, before)
+            self.assertEqual({n for n, _ in session.last["evidence"]},
+                             {"get_cpu_info", "get_memory_info", "get_disk_info", "get_system_info"})
+
+    def test_partial_check_shows_values_and_unavailable_sources(self):
+        result = {"answer": "一切正常", "evidence": {
+            ("get_cpu_info", "{}"): {"型号": "fixture cpu"},
+            ("get_memory_info", "{}"): {"错误": "权限不足"}}}
+        text = planning.check_observations("检查 CPU 和内存", result)
+        self.assertIn("fixture cpu", text)
+        self.assertIn("权限不足", text)
+        self.assertNotIn("一切正常", text)

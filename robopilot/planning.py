@@ -1,8 +1,9 @@
 import re
 from typing import NamedTuple
 
-from .operations import DIAGNOSTICS, HOST, JOURNAL, LOGS, pc_targets, report, targets
+from .operations import DIAGNOSTICS, HOST, JOURNAL, LOGS, SYSTEM_OVERVIEW, pc_targets, report, targets
 from . import ros_read
+from .rl_signals import ALGORITHMS
 
 
 LABELS = {
@@ -25,10 +26,35 @@ def is_concept(q):
         "什么原因|什么故障|什么错误|什么问题|帮我检查|查看当前|实测|排查当前|查询当前", q))
 
 
+RL_TOPIC = re.compile(
+    r"强化学习|reinforcement[ -]learning|(?<![a-z0-9_])(?:rl|"
+    + "|".join(sorted(set(ALGORITHMS.values()))) + r")(?![a-z0-9_])", re.I)
+COMPUTER = re.compile(r"电脑|计算机|机器(?!人)|主机|笔记本|工作站|硬件|本机|配置|设备|显卡|显存|处理器|内存|"
+                      r"(?<![a-z])(?:cpu|gpu|pc|computer|laptop|workstation|machine|hardware)(?![a-z])")
+CAPABILITY = re.compile(r"能否|能不能|可不可以|可以|是否能|能(?:跑|做|用|训练|进行|带动|支持|运行|胜任|满足)|跑得动|带得动|"
+                        r"够不够|够用|够吗|足够|行不行|行吗|合适|适合|支持|胜任|可行|评估|满足|怎么样|看看|检查|想在|打算在|"
+                        r"\b(?:can|capable|enough|suitable|support|handle)\b")
+CAPACITY_TOOLS = ("get_cpu_info", "get_memory_info", "get_disk_info", "get_gpu_info", "get_python_env")
+
+
+def rl_request(q):
+    if not RL_TOPIC.search(q) or re.search(r"训练的?(?:摘要|记录|曲线|日志|情况|结果|数据|指标|表现)|部署摘要", q):
+        return None
+    if re.search(r"(?:需要|要用)什么.{0,5}(?:电脑|配置|硬件|显卡)|配置要求|硬件要求|推荐配置|最低配置", q):
+        return "concept"
+    if (COMPUTER.search(q) and CAPABILITY.search(q)
+            and not re.search(r"环境|依赖|安装|源码|项目|日志|温度|摘要|系统版本", q)):
+        return "rl_capacity"
+    if re.search(r"入门|怎么学|如何学|学习路线|讲讲|介绍|你会|请教|我想(?:做|学)|打算学", q):
+        return "concept"
+
+
 def training_task(q):
-    return re.search(r"轮腿|强化学习|模仿学习|策略部署|示教|训练(?:的)?(?:日志|摘要|数据|情况|记录|结果|表现|怎么样)|"
+    if RL_TOPIC.search(q) and re.search(r"检查|诊断|检测|核对|复查|分析|实验|训练|日志|记录|数据|部署|进度|表现|权重|结果", q):
+        return True
+    return re.search(r"轮腿|模仿学习|策略部署|示教|训练(?:的)?(?:日志|摘要|数据|情况|记录|结果|表现|怎么样)|"
                      r"\btraining (?:summary|records?|results?)\b|"
-                     r"(?<![a-z0-9_])(?:rl|il|ppo|mujoco)(?![a-z0-9_])", q)
+                     r"(?<![a-z0-9_])(?:il|mujoco)(?![a-z0-9_])", q)
 
 
 def analysis_tasks(q):
@@ -53,7 +79,7 @@ def balance_task(q):
                 and not re.search(r"不要|不用|只看|只查|仅检查|别查|仅看|无需|禁止", q))
 
 
-DENY = (r"(?:不要|不需要|不用|禁止|无需|别(?=(?:再|去|帮我|自动|直接|擅自)*(?:读|查|检查|分析|调用|访问|看|打开|加载)))"
+DENY = (r"(?:不要|不需要|不用|禁止|无需|请勿|勿|不允许|不许|不得|不准|别(?=(?:再|去|帮我|自动|直接|擅自)*(?:读|查|检查|分析|调用|访问|看|打开|加载)))"
         r"(?:再|去|帮我|自动|直接|擅自)*(?:读取|读|查看|查|检查|分析|调用|访问|看|打开|加载)?|不查|不读取")
 ONLY = r"(?:只|仅)(?:检查|查看|查询|读(?:取)?|分析|看|查)"
 
@@ -88,7 +114,7 @@ def excluded(question):
 
 def restrict(intent, tools, blocked):
     allowed = set(intent.names)
-    if not intent.restricted:
+    if not intent.restricted and intent.kind != "rl_capacity":
         if intent.kind == "balance":
             allowed.update(("get_topic_frequency", "get_serial_status", "get_service_status"))
         return {name: tool for name, tool in tools.items() if name not in GUARDED or name in allowed}
@@ -174,6 +200,9 @@ def check_observations(question, result):
         wanted = _volunteered_observation(body, advice)
     if not wanted:
         return result["answer"]
+    overview = intent.names == SYSTEM_OVERVIEW and not advice
+    if overview and not intent.restricted:
+        wanted.update(name for name, _ in result["evidence"] if name in ("get_gpu_info", "get_python_env"))
     observed = {n: data for (n, _), data in result["evidence"].items() if n in wanted}
     if not observed:
         return "本轮未取得对应的工具读数，无法确认实际状态。可用 /check 加问题在本地复核。"
@@ -183,15 +212,15 @@ def check_observations(question, result):
     if "diagnose_robot" in observed:
         unchecked.discard("read_robot_status")
     gaps.extend(f"{LABELS[name]} · 未执行" for name in sorted(unchecked))
+    readings = {n if n in DIAGNOSTICS or n in HOST else LABELS[n]: data
+                for n, data in observed.items() if not evidence_gap(data)}
     if not gaps:
-        if STATUS.search(body) or re.search(r"\d|摄氏度|型号|可用", body):
-            return report({n if n in DIAGNOSTICS or n in HOST else LABELS[n]: data
-                           for n, data in observed.items()})
+        if overview or "get_system_info" in wanted or STATUS.search(body) or re.search(r"\d|摄氏度|型号|可用", body):
+            return report(readings)
         return result["answer"]
-    available = [LABELS[name] for name, data in observed.items() if not evidence_gap(data)]
     summary = "本轮未取得足够的观测数据，无法确认完整状态。"
-    if available:
-        summary += "已取证项目包括" + "、".join(available) + "，用 /evidence 查看。"
+    if readings:
+        summary = report(readings) + "\n\n**以下项目缺少读数，无法确认完整状态。**"
     pending = {step for (name, _), data in result["evidence"].items() if name == "propose_plan"
                for step in data.get("计划", [])} - {name for name, _ in result["evidence"]}
     if pending:
@@ -234,16 +263,26 @@ def analyze(question):
     if isinstance(question, Intent):
         return question
     q, restricted = scope(question)
-    if is_concept(q):
+    request = rl_request(q)
+    if is_concept(q) or request == "concept":
         return Intent(q, restricted, "concept", ("search_knowledge",))
     if tasks := analysis_tasks(q):
         return Intent(q, restricted, "analysis", tuple(tasks))
+    if request == "rl_capacity":
+        names = CAPACITY_TOOLS
+        if restricted and re.match(ONLY, q):
+            selected = targets(q) or pc_targets(q)
+            if selected:
+                names = tuple(n for n in selected if n in CAPACITY_TOOLS)
+        return Intent(q, restricted, request, names)
     if balance_task(q):
         return Intent(q, restricted, "balance", tuple(balance_steps({})))
     if ops := targets(q):
         return Intent(q, restricted, "operations", tuple(ops))
     if training_task(q):
         return Intent(q, restricted, "training", ("inspect_training_run",))
+    if RL_TOPIC.search(q):
+        return Intent(q, restricted, "concept", ("search_knowledge",))
     if re.search("yolo|深度学习", q):
         return Intent(q, restricted, "yolo", ("get_gpu_info", "get_python_env", "get_cpu_info",
                                               "get_memory_info", "get_disk_info"))

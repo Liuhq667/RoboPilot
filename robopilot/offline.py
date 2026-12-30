@@ -133,6 +133,12 @@ def respond(intent, tools, evidence, count, allow):
         return _answer(intro + "\n\n".join(_analysis_report(results.get(name, {"错误": "未取得该项数据。"}))
                                             for name in tasks if name in tools))
 
+    if kind == "rl_capacity":
+        from .rl_environment import assess_capacity
+        if calls := choose(*names):
+            return calls
+        return _answer(assess_capacity(results))
+
     if kind == "balance":
         if calls := choose(*balance_steps(results)):
             return calls

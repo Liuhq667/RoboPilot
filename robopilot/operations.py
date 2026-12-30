@@ -42,7 +42,7 @@ class Sources:
         if self.telemetry == "ros2" and not ros_read.available():
             devices = "检测不到 ROS 2 所需的 Python 接口"
         return [
-            "CPU、GPU、内存、磁盘与 Python　运行助手的主机",
+            "系统版本、CPU、GPU、内存、磁盘与 Python　运行助手的主机",
             "系统日志　" + LOG_SOURCES[self.logs] + (f" · {self.service}" if self.service else ""),
             "串口　" + serial,
             "电机、IMU 与 ROS 2　" + devices +
@@ -60,6 +60,7 @@ class Sources:
         return replace(self, service=units[0])
 
     def functions(self):
+        yield "get_system_info", pc_tools.get_system_info, DIAGNOSTICS["get_system_info"]
         yield "get_cpu_temperature", _temperature, "CPU 温度 · 仅运行助手的主机"
         if self.logs == "file" or (self.logs == "host" and sys.platform in system_tools.HOSTS):
             logs = system_tools.SystemTools(self.logs, path=self.log_file, service=self.service)
@@ -103,6 +104,7 @@ LOGS = {
 }
 DIAGNOSTICS = {
     **LOGS,
+    "get_system_info": "操作系统版本、内核与架构",
     "get_serial_status": "USB 串口通信",
     "get_motor_status": "电机反馈",
     "get_imu_data": "IMU 惯性测量数据",
@@ -117,6 +119,16 @@ TELEMETRY = ("get_serial_status", "get_motor_status", "get_imu_data", "get_ros2_
              "get_ros2_logs", "get_topic_frequency")
 CHECK_TOOLS = (*HOST, "get_error_logs")
 CHECK_PROMPT = "运维体检"
+SYSTEM_OVERVIEW = ("get_system_info", "get_cpu_info", "get_memory_info", "get_disk_info")
+OS_NAME = (r"(?<![a-z])(?:(?:[a-z][a-z0-9_-]{0,31} ){0,2}linux|ubuntu|windows|debian|macos|fedora)(?![a-z])"
+           r"(?: ?\d{1,4}(?:\.\d{1,4}){0,3}(?: lts)?)?")
+OS_SUBJECT = rf"(?:{OS_NAME} ?(?:操作系统|系统)?|操作系统|系统|主机)"
+OS_VERSION = re.compile(rf"(?:{OS_NAME} ?(?:系统)?|操作系统|系统|内核) ?的?版本|发行版|系统信息")
+OS_QUERY = re.compile(
+    r"(?:检查|查看|看看|检测|查一下|诊断|巡检|check|inspect) ?(?:一下|下)? ?(?:我的|这个|这台|当前|本机的?)? ?"
+    rf"{OS_SUBJECT} ?(?:的?状态|的?情况|健康状况|有没有问题|是否正常)? ?[。？！.!?]*$"
+    rf"|(?:^|我的|本机|当前|这台|这个|查看|检查|看看| ){OS_SUBJECT} ?(?:的?状态|健康状况|是否正常|怎么样|检查|巡检)"
+)
 
 
 PC_TOPICS = {
@@ -196,6 +208,12 @@ def targets(q):
             q += " cpu 内存"
         resources = re.sub(r"(?:cpu|处理器)温度|内存不足|内存耗尽|out of memory|环境", "", q)
         selected.extend(name for name, pattern in PC_TOPICS.items() if re.search(pattern, resources))
+    elif not re.search("训练|机器人|机械臂|关节|嵌入式", q):
+        normalized = " ".join(q.split())
+        if OS_VERSION.search(normalized):
+            return ["get_system_info", *(n for n, pattern in PC_TOPICS.items() if re.search(pattern, q))]
+        if OS_QUERY.search(normalized) and not any(re.search(p, q) for p in PC_TOPICS.values()):
+            return list(SYSTEM_OVERVIEW)
     return selected
 
 

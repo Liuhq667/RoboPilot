@@ -95,3 +95,67 @@ def inspect(labels=()):
     if any(label in labels and not runtime[key] for key, label in PACKAGES.items()):
         result["错误"] = "部分项目相关依赖未通过导入检查，请在实际训练解释器中核对。"
     return result
+
+
+def assess_capacity(results):
+    def reading(name):
+        data = results.get(name, {})
+        return {} if "错误" in data else data
+
+    cpu = reading("get_cpu_info")
+    memory = reading("get_memory_info")
+    disk = reading("get_disk_info")
+    gpu = reading("get_gpu_info")
+    python = reading("get_python_env")
+    threads = cpu.get("逻辑处理器数") or cpu.get("物理核心数")
+    free = memory.get("当前可用内存 (GiB)")
+    group = (memory.get("cgroup") or {}).get("距限额余量 (GiB)")
+    if group is not None and free is not None:
+        free = min(group, free)
+    volume = disk.get("根文件系统", {})
+    space = volume.get("剩余空间 (GiB)")
+    if not threads or free is None:
+        decision = "缺少 CPU 或可用内存读数，无法判断本机可运行的规模。"
+    elif free <= 0 or space == 0:
+        decision = "当前内存或根分区余量不足，建议先释放资源再试。"
+    else:
+        decision = "从 CPU 和可用内存看，可以先做单环境、小状态空间的强化学习实验，例如表格型 Q 学习。"
+    lines = ["### 强化学习可行性 · 仅本地评估", decision]
+    if cpu:
+        kind = "逻辑处理器" if cpu.get("逻辑处理器数") else "物理核心"
+        lines.append(f"CPU　{cpu.get('型号') or '型号未知'}，{kind}数 {threads or '未知'}。")
+    if free is not None:
+        limit = "（已考虑可见的进程组限额）" if group is not None else ""
+        lines.append(f"可用内存约 {free} GiB{limit}。")
+    if space is not None:
+        lines.append(f"根分区剩余 {space} GiB。保存检查点前还需确认目标分区。")
+    for drive in disk.get("固定盘", []):
+        if drive.get("剩余空间 (GiB)") is not None:
+            lines.append(f"{drive['盘符']} 剩余 {drive['剩余空间 (GiB)']} GiB。")
+    for card in gpu.get("NVIDIA 显卡") or gpu.get("显示适配器") or []:
+        if isinstance(card, str):
+            lines.append("GPU　" + card)
+            continue
+        name = card.get("型号") or card.get("厂商") or "型号未知"
+        vram, total = card.get("空闲显存 (GiB)"), card.get("总显存 (GiB)")
+        capacity = f"，总显存 {total} GiB" if total is not None else ""
+        free_vram = f"，空闲显存 {vram} GiB。" if vram is not None else "，空闲显存未知。"
+        lines.append("GPU　" + name + capacity + free_vram)
+    if python:
+        lines.append(f"RoboPilot 所用 Python {python.get('Python 版本') or '版本未知'}，训练环境可能不同。")
+    if gpu:
+        if gpu.get("CUDA 驱动可枚举设备数"):
+            lines.append("CUDA 驱动能枚举设备，框架能否调用还需单独验证。")
+        cuda = gpu.get("PyTorch CUDA 可用")
+        if cuda is True:
+            lines.append("当前 PyTorch 报告 CUDA 可用，尚未验证实际运算或峰值显存。")
+        elif cuda is False:
+            lines.append("当前 PyTorch 报告 CUDA 不可用。轻量实验可以用 CPU。")
+        elif gpu.get("当前环境 PyTorch") == "未在当前环境找到":
+            lines.append("当前解释器未发现 PyTorch。若要用它训练，请在实际训练环境核对安装和 CUDA。")
+        else:
+            lines.append("未确认 PyTorch 的 CUDA 可用性，不能仅凭显卡型号判断。")
+    if failures := [name for name, data in results.items() if "错误" in data]:
+        lines.append("未取得读数　" + "、".join(failures) + "。")
+    lines.append("未启动训练或加载权重。图像输入、多环境并行或大型仿真的需求取决于任务，建议先用单环境测内存和显存峰值。")
+    return "\n\n".join(lines)

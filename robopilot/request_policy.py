@@ -5,7 +5,7 @@ from .adapters import Selection
 
 
 LOCAL_ONLY = re.compile(r"只在本地|仅在本地|(?:不(?:要|用|需要)?|别|禁止|无需)(?:再|去|帮我|自动|直接|擅自)*联网")
-NO_UPLOAD = re.compile(r"(?:不要|禁止|别|无需|不用|不允许|不能|不得).{0,32}(?:上传|分享|发送|外发|上云)")
+NO_UPLOAD = re.compile(r"(?:不要|禁止|别|无需|不用|不允许|不能|不得|勿|不准|不许).{0,32}(?:上传|分享|发送|外发|上云)")
 TRAINING_DATA = re.compile(r"训练(?:的)?(?:日志|摘要|数据|情况|记录|结果|表现)|"
                            r"\btraining (?:summary|records?|results?|data)\b", re.I)
 
@@ -17,6 +17,7 @@ def _private(text, intent, denied):
 
 def _local_history(text, adapters):
     return (text.startswith("/") or LOCAL_ONLY.search(text) or NO_UPLOAD.search(text)
+            or planning.rl_request(text.casefold()) == "rl_capacity"
             or project_commands.query(text)
             or any(adapter.query(text) is not None for adapter in adapters)
             or _private(text, planning.analyze(text), planning.excluded(text)))

@@ -52,7 +52,10 @@ def diagnose(session, text, local_check, emit, recent):
                         "checklist": planning.review(intent, {}, tools), "answer": missing}
         trace("未采集 · 缺少可用数据源，未调用模型或工具")
         return missing
-    if _private(text, intent, denied) or not planning.PRIVATE_TOOLS.isdisjoint(tools):
+    if intent.kind == "rl_capacity":
+        local_check = True
+        trace("本机评估 · 按允许范围读取主机资源，不访问训练记录、不联网、不归档")
+    elif _private(text, intent, denied) or not planning.PRIVATE_TOOLS.isdisjoint(tools):
         local_check = True
         trace("隐私保护 · 训练和迁移数据仅在本机分析，本轮不联网、不归档")
     online = session.client is not None and not local_check
@@ -91,6 +94,7 @@ def diagnose(session, text, local_check, emit, recent):
         raise ChatError("回答包含异常内容，未保存。")
     result["online"] = online
     if local_check:
+        result["local_assessment"] = intent.kind == "rl_capacity"
         session.last = result
         return answer
     if online:
