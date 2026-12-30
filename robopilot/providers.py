@@ -293,6 +293,11 @@ class Client:
         body = build_body(request, self.model, self.thinking, self._replay)
         response = post_json(body, self.key, ENDPOINTS["openai"][0], "/v1/responses")
         self.last_usage = usage_fields(response)
+        if request.get("expected_model"):
+            reported = response.get("model")
+            expected = re.escape(request["expected_model"])
+            if not isinstance(reported, str) or not re.fullmatch(expected + r"(?:-\d{4}-\d{2}-\d{2})?", reported):
+                raise ChatError("接口未确认指定模型，已停止本轮。")
         message, items = unpack(response, self.key)
         if message.get("tool_calls"):
             if not body.get("tools") or body.get("tool_choice") == "none":

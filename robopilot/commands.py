@@ -1,6 +1,6 @@
 import json
 
-from . import knowledge, planning, project_commands
+from . import autonomy, knowledge, planning, project_commands
 from .memory import FACT_KINDS
 from .profiles import model_status
 from .request_policy import route
@@ -74,13 +74,17 @@ def commands(session):
     scope = "仅本次进程" if session.temporary else "本地 SQLite"
     archive = "开启" if session.archive else "关闭"
     help_text = HELP.format(adapters="\n".join(a.help_line for a in session.adapters))
+    if autonomy.enabled(session.client):
+        help_text = ("### 自主规划 · " + autonomy.MODEL + "\n\n普通提问由模型选择只读工具或追问。"
+                     + autonomy.LIMIT_NOTE + "/plan 加问题仅预览本地规则。\n\n" + help_text)
     return help_text + f"\n\n当前偏好存储 · {scope}。问答归档 · {archive}。"
 
 
 def _settings_command(session, op, value):
     session.meter.reload()
+    limits = ("\n\n" + autonomy.LIMIT_NOTE) if autonomy.enabled(session.client) else ""
     if op == "/settings":
-        return (session.meter.summary() + "\n\n/limits 模型请求次数 工具次数 [每次输出上限]，前两项 0 不限。"
+        return (session.meter.summary() + limits + "\n\n/limits 模型请求次数 工具次数 [每次输出上限]，前两项 0 表示不另设限制。"
                 "\n\n/thinking on 或 off　/usage　/budget 金额　/price 输入单价 输出单价　/price auto")
     if op == "/usage":
         note = "临时模式，仅统计本次连接，不读取之前的预算和用量。\n\n" if session.temporary and session.client else ""
@@ -97,7 +101,7 @@ def _settings_command(session, op, value):
         changes = {"price_in": first, "price_out": second}
     else:
         raise ChatError("设置格式有误。点击“设置”或输入 /settings 查看示例。")
-    return session.configure(**changes) + "\n\n" + session.meter.summary()
+    return session.configure(**changes) + "\n\n" + session.meter.summary() + limits
 
 
 def _model_command(session, op, value):
@@ -122,10 +126,13 @@ def _model_command(session, op, value):
     note = ""
     if value:
         client.select_model(value)
+        session.agent_history.clear()
         session.model = client.model
         session.meter.reload()
         saved = session._remember_model() and client.profile_id and getattr(client, "persist_choice", True)
         note = ("已记住本连接的选择。" if saved else "本次切换生效。") + "保留当前对话，费用可能变化。\n\n"
+    if autonomy.enabled(client):
+        note += "自主规划已启用 · 模型选择只读工具，/plan 查看执行结果。\n\n"
     reported = client.reported_model or "未确认（尚未收到有效的模型字段）"
     saved = "已保存到本机" if getattr(client, "profile_id", None) else "未保存为连接"
     connection = getattr(client, "connection_name", "") or client.label
@@ -161,6 +168,9 @@ def execute(session, text):
                          f"MCP　已启用 {len(session.mcp_tools)} 个工具"])
     if op == "/plan":
         if value:
+            if autonomy.enabled(session.client) and not value.startswith("/"):
+                return ("这是本地规则预览入口。在线自主规划会根据上下文和新证据选择工具。"
+                        "直接发送问题开始，输入 /plan 查看实际计划。用 /plan /check 加问题预览本地检查。")
             request, selector = route(session, value)
             if request:
                 return planning.describe(project_commands.plan(request), preview=True)
@@ -174,7 +184,8 @@ def execute(session, text):
             return planning.describe(planning.review(intent, {}, tools), preview=True)
         if not session.last:
             return "尚未执行任务。用 /plan 加问题预览，无需联网。"
-        return planning.describe(session.last["checklist"])
+        goal = session.last.get("goal")
+        return (f"模型目标 · {goal}\n\n" if goal else "") + planning.describe(session.last["checklist"])
     if op == "/mcp":
         if not value:
             if not session.mcp_tools:
@@ -198,6 +209,10 @@ def execute(session, text):
             return skill["错误"]
         return "### " + skill["说明"] + "\n\n" + _list(enumerate(skill["步骤"], 1))
     if op == "/tools":
+        if autonomy.enabled(session.client):
+            agent = autonomy.Controller(*autonomy.permitted(session, ""))
+            return ("**自主规划 · 只读工具**\n\n" + _list((n, t.description) for n, t in agent.tools.items())
+                    + "\n\n本地命令可用 /help 查看。")
         return _list((n, t.description) for n, t in session._tools().items())
     if op == "/search":
         data = knowledge.search(value)

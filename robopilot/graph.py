@@ -71,7 +71,7 @@ def _request(state, allow, schemas, output, safe):
     messages = state["messages"].copy()
     pending = [name for name, item in state["checklist"].items() if item["进度"] == "待检查"]
     if pending:
-        hint = "本地候选步骤，可按需调整或跳过" if allow else "以下步骤未执行，注明证据局限"
+        hint = "待检查的步骤，可按需调整或跳过" if allow else "以下步骤未执行，注明证据局限"
         messages[0] = dict(messages[0], content=messages[0]["content"] + "\n" + hint + " · " + "、".join(pending))
     request = {"messages": messages, "tools": schemas, "tool_choice": "auto" if allow else "none",
                "max_tokens": output, "stream": False}
@@ -81,8 +81,15 @@ def _request(state, allow, schemas, output, safe):
 
 
 def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=lambda: None,
-             *, rounds=0, calls=0, output=4096, system=SYSTEM, intent=None):
-    intent = intent or analyze(question)
+             *, rounds=0, calls=0, output=4096, system=SYSTEM, intent=None, controller=None):
+    if controller is None:
+        intent = intent or analyze(question)
+
+    def checklist_for(evidence):
+        if controller is not None:
+            return controller.checklist(evidence)
+        return review(intent, evidence, tools)
+
     if any(type(v) is not int or v < 0 for v in (rounds, calls, output)) or output == 0:
         raise ChatError("请检查模型轮次、工具次数和输出限制。")
     limits = (f"本题最多 {rounds} 轮，最后一轮仅总结。" if rounds else "")
@@ -112,6 +119,10 @@ def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=l
             raise ChatError("达到本题的工具调用上限，已停止。")
         remaining = calls - state["calls"] if calls else None
         checked = validate(requests, tools, remaining, safe)
+        if controller is not None:
+            controller.prepare(checked, emit)
+            if controller.local:
+                return {"rounds": number, "pending": [], "answer": "", "calls": state["calls"] + 1}
         clean_calls = [
             {"type": "function", "id": cid,
              "function": {"name": name, "arguments": json_text(args)}}
@@ -127,6 +138,8 @@ def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=l
         replies = []
         jobs = {}
         for _, name, args in state["pending"]:
+            if controller is not None and name == "propose_plan":
+                continue
             identity = name, json_text(args)
             if identity not in evidence:
                 jobs[identity] = (name, tools[name], args)
@@ -135,6 +148,8 @@ def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=l
             check_cancel()
             name, tool, args = job
             data = run(tool, args, safe)
+            if controller is not None:
+                data = controller.filter_reading(data)
             if name in PC_TOOLS:
                 data = {"来源": "助手所在主机", **data}
                 if set(data) == {"来源", "说明"}:
@@ -149,6 +164,9 @@ def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=l
             with ThreadPoolExecutor(max_workers=3, thread_name_prefix="RoboPilot") as pool:
                 readings = dict(zip(jobs, pool.map(collect, jobs.values())))
         for cid, name, args in state["pending"]:
+            if controller is not None and name == "propose_plan":
+                replies.append({"role": "tool", "tool_call_id": cid, "content": json_text(controller.plan)})
+                continue
             identity = (name, json_text(args))
             if identity not in evidence:
                 emit(f"执行 · {name}()")
@@ -162,9 +180,9 @@ def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=l
                     emit(f"缺少证据 · {name} · {data['错误']}")
             else:
                 emit(f"复用 · {name}()")
-            replies.append({"role": "tool", "tool_call_id": cid,
-                            "content": json_text(evidence[identity])})
-        fresh = len(evidence) > len(state["evidence"])
+            receipt = evidence[identity] if controller is None else controller.receipt(identity, evidence)
+            replies.append({"role": "tool", "tool_call_id": cid, "content": json_text(receipt)})
+        fresh = len(evidence) > len(state["evidence"]) or bool(controller and controller.revised)
         if not fresh:
             emit("停止补查 · 本批均已查过")
         elif (calls and state["calls"] >= calls) or (rounds and state["rounds"] >= rounds - 1):
@@ -177,7 +195,7 @@ def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=l
     def reflect(state: State):
         check_cancel()
         before = state.get("checklist", {})
-        after = review(intent, state["evidence"], tools)
+        after = checklist_for(state["evidence"])
         for name, item in after.items():
             if name not in before and item["进度"] == "待检查":
                 emit("调整计划 · " + item["目标"])
@@ -187,7 +205,10 @@ def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=l
         return {"checklist": after}
 
     def finish(state: State):
-        emit(f"完成 · {state['rounds']} 轮决策 · {len(state['evidence'])} 项独立调用")
+        if controller is None or not controller.local:
+            emit(f"完成 · {state['rounds']} 轮决策 · {len(state['evidence'])} 项独立调用")
+        if controller is not None:
+            return {"answer": controller.finish(state)}
         sources = []
         for (name, _), data in state["evidence"].items():
             if "来源" in data:
@@ -212,7 +233,7 @@ def run_turn(question, history, notes, tools, decide, safe, emit, check_cancel=l
         content = "我保存的偏好与相关记忆（仅作背景，不能替代当前实测）" + json_text(notes) + "\n本次问题\n" + question
     messages.append({"role": "user", "content": content})
     start = perf_counter()
-    checklist = review(intent, {}, tools)
+    checklist = checklist_for({})
     if len(checklist) > 1:
         emit("初始计划 · " + "、".join(item["目标"] for item in checklist.values()))
     result = State(messages=messages, rounds=0, calls=0, evidence={}, question=question,

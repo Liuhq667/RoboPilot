@@ -504,9 +504,10 @@ class PilotApp(App):
         self.tick()
         self.timer.resume()
         await self.trace_view.remove_children()
-        from .project_commands import query
-        project = query(text)
-        visible = "分析指定的本机项目（路径已隐藏）" if project and project.path else text
+        from .request_policy import has_path
+        op, _, arg = text.partition(" ")
+        content = arg if op.startswith("/") and "/" not in op[1:] else text
+        visible = "本机路径已隐藏" if has_path(content) else text
         await self.log_view.mount(Static("你   " + visible, classes="question", markup=False))
         self.log_view.scroll_end(animate=False)
         self.run_session(text)

@@ -10,6 +10,7 @@
 !robopilot/__main__.py
 !robopilot/adapters.py
 !robopilot/agent_runtime.py
+!robopilot/autonomy.py
 !robopilot/commands.py
 !robopilot/credentials.py
 !robopilot/integrations.py

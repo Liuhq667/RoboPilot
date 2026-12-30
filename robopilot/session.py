@@ -2,7 +2,7 @@ from contextlib import suppress
 import sqlite3
 from threading import Event, RLock
 
-from . import agent_runtime, commands, planning, project_commands
+from . import agent_runtime, autonomy, commands, planning, project_commands
 from .adapters import register
 from .integrations import BUILTINS
 from .mcp_bridge import load_mcp_tools
@@ -11,7 +11,7 @@ from .meter import Meter
 from .operations import Sources
 from .privacy import safe_text, training_record
 from .profiles import model_choices
-from .request_policy import _recent, route
+from .request_policy import _recent, protected_input, route
 from .robot import Robot
 from .tools import registry
 from .transport import ChatError
@@ -45,6 +45,7 @@ class Session:
 
     def _reset(self):
         self.chat_id, self.turns, self.events, self.last = None, [], [], None
+        self.agent_history = []
         self.project_cache.clear()
 
     def switch_client(self, client):
@@ -108,7 +109,10 @@ class Session:
     def settings_view(self):
         with self.lock:
             self.meter.reload()
-            return self.meter.view()
+            view = self.meter.view()
+            if autonomy.enabled(self.client):
+                view["agent_limits"] = autonomy.LIMIT_NOTE
+            return view
 
     def configure(self, **changes):
         with self.lock:
@@ -143,6 +147,11 @@ class Session:
     def _ask(self, text, emit):
         if not self.safe(text) or not 1 <= len(text) <= 4000:
             raise ChatError("内容为空、超过 4000 字或疑似包含密钥、训练记录，已拦截。")
+        autonomous = autonomy.enabled(self.client) and not text.startswith("/")
+        if autonomous and not protected_input(text, self.adapters):
+            return agent_runtime.autonomous(self, text, emit)
+        if autonomous or not autonomy.enabled(self.client):
+            self.agent_history.clear()
         request, selector = route(self, text)
         if request is not None:
             return project_commands.execute(self, request, emit)
@@ -155,4 +164,4 @@ class Session:
                 raise ChatError("本地结果包含敏感或异常内容，已拦截。")
             return answer
 
-        return agent_runtime.diagnose(self, text, local_check, emit, _recent)
+        return agent_runtime.diagnose(self, text, local_check, emit, _recent, protected=autonomous)

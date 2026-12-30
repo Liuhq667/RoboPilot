@@ -40,6 +40,8 @@ py -3.14 -m venv .venv
 
 Ubuntu 直接运行 `./robopilot-ubuntu.sh`，Windows 双击 `RoboPilot-Online.cmd`。可在“管理 API”中添加或删除连接。普通在线提问会将问题、相关上下文和允许的工具结果发给所选服务商，可能产生费用。请勿粘贴密钥或私人数据。
 
+选择 OpenAI 的 `gpt-6.3-astra` 后，普通提问启用[自主规划](docs/MODELS.md#自主规划)。模型可以追问、选择只读工具、根据结果补查。输入 `/plan` 查看实际计划，`/evidence` 核对读数。需要完全留在本机时用 `/check` 或 `/project`。
+
 | 命令 | 用途 |
 | --- | --- |
 | `/refresh-models` | 向服务商获取模型列表 |

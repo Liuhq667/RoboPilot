@@ -24,6 +24,8 @@ def build_body(request, model, thinking, replay):
         "reasoning": {"effort": "high" if thinking else normal},
         "include": ["reasoning.encrypted_content"],
     }
+    if "text_format" in request:
+        body["text"] = {"format": request["text_format"]}
     if request.get("tools"):
         body["tools"] = [{"type": "function", "strict": False, **tool["function"]}
                          for tool in request["tools"]]

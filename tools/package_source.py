@@ -25,6 +25,7 @@ robopilot/__init__.py
 robopilot/__main__.py
 robopilot/adapters.py
 robopilot/agent_runtime.py
+robopilot/autonomy.py
 robopilot/commands.py
 robopilot/credentials.py
 robopilot/integrations.py
@@ -114,6 +115,7 @@ tests/test_knowledge.py
 tests/test_meter.py
 tests/test_model_picker.py
 tests/test_model_switch.py
+tests/test_autonomy.py
 tests/test_operations.py
 tests/test_pc_tools.py
 tests/test_profiles.py

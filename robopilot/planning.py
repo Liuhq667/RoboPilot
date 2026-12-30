@@ -308,6 +308,10 @@ def review(question, evidence, available):
     for name in observed:
         if name != "propose_plan":
             tasks.setdefault(name, LABELS.get(name, "调用已登记工具"))
+    return progress(tasks, observed, available)
+
+
+def progress(tasks, observed, available):
     plan = {}
     for name, goal in tasks.items():
         data = observed.get(name)

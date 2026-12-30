@@ -8,6 +8,23 @@ LOCAL_ONLY = re.compile(r"只在本地|仅在本地|(?:不(?:要|用|需要)?|�
 NO_UPLOAD = re.compile(r"(?:不要|禁止|别|无需|不用|不允许|不能|不得|勿|不准|不许).{0,32}(?:上传|分享|发送|外发|上云)")
 TRAINING_DATA = re.compile(r"训练(?:的)?(?:日志|摘要|数据|情况|记录|结果|表现)|"
                            r"\btraining (?:summary|records?|results?|data)\b", re.I)
+PRIVATE = re.compile(r"训练曲线|实验记录|训练指标|训练集|学习课程|课程内容|sim2real|"
+                     r"\b(?:checkpoint|dataset|training metrics|reward curve)\b|"
+                     r"\.(?:csv|pt|pth|ckpt|safetensors|onnx|npz|jsonl)\b", re.I)
+LOCAL = re.compile(r"本地处理|仅本机|本机处理|不上网|(?:do not|don't|never|no)\s+(?:send|upload|network|internet|online|share)", re.I)
+FILE_PATH = re.compile(r"(?<![a-zA-Z0-9_:])(?:~/|/(?:[^/\s]+/)+|[a-zA-Z]:[\\/])")
+
+
+def has_path(text):
+    return bool(FILE_PATH.search(text)) or any(
+        (m[1] or m[2])[1:2] not in ("]", ")", ">")
+        for m in project_commands.LOCAL_PATH.finditer(text))
+
+
+def protected_input(text, adapters):
+    return (LOCAL_ONLY.search(text) or NO_UPLOAD.search(text) or LOCAL.search(text)
+            or TRAINING_DATA.search(text) or PRIVATE.search(text) or has_path(text)
+            or any(a.query(text) is not None for a in adapters))
 
 
 def _private(text, intent, denied):

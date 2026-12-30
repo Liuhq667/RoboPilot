@@ -55,7 +55,7 @@ class SettingsPanel(ModalScreen[str | None]):
                 yield Static("对话设置", id="settings-title")
                 yield Static(self.model if self.online else "离线", id="settings-model", markup=False)
             with VerticalScroll(id="settings-body"):
-                yield Static("请求限制  ·  次数填 0 表示不限", classes="setting-section")
+                yield Static(self.view.get("agent_limits", "请求限制  ·  次数填 0 表示不限"), classes="setting-section")
                 yield from self.fields(LIMITS)
                 yield Static("每次输出上限可设为 1 至 131072 Token。", classes="setting-tip")
                 if self.online:
