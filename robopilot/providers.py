@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from .transport import ChatError, ENDPOINTS, RequestNotSent, post_chat, post_https, post_json, read_api_key, usage_fields
 from .privacy import safe_text
+from .credentials import key_provider, validate_key as _validate
 
 
 PROVIDERS = {
@@ -50,11 +51,7 @@ def detect_provider(key, base_url=None):
                     or (root == "https://" + host and provider != "tencent_plan")):
                 return provider
         return "custom"
-    if isinstance(key, str) and key.strip().startswith(("sk-proj-", "sk-svcacct-")):
-        return "openai"
-    if isinstance(key, str) and key.strip().startswith("sk-tp-"):
-        return "tencent_plan"
-    return None
+    return key_provider(key)
 
 
 def uses_responses(provider, model):
@@ -141,16 +138,6 @@ def _vault(provider, action="read", key=None):
         if action == "read":
             raise ChatError("无法读取本机凭据，保存的数据格式异常。请重新添加此 API。") from None
         raise ChatError(f"无法{operation}本机凭据，请检查项目的 pywin32 依赖。") from None
-
-
-def _validate(key, provider=None):
-    if not (isinstance(key, str) and 8 <= len(key) <= 512
-            and key.isascii() and key.isprintable() and " " not in key):
-        raise ChatError("密钥格式异常，未发起请求。")
-    detected = detect_provider(key)
-    if provider not in (None, "custom") and detected and detected != provider:
-        raise ChatError("密钥类型和所选服务不符，请核对服务商。")
-    return key
 
 
 def manage_key(provider, action):

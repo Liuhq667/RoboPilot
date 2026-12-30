@@ -6,6 +6,7 @@ from pathlib import Path
 from .transport import ChatError
 from .providers import PROVIDERS, manage_key, resolve
 from .robot import SOURCES
+from .integrations import BUILTINS
 
 
 class Parser(argparse.ArgumentParser):
@@ -38,7 +39,8 @@ def parse(args=None):
     parser.add_argument("--snapshot", help="--robot file 的本地机器人 JSON 快照")
     parser.add_argument("--training", help="仅本地分析训练摘要 JSON")
     parser.add_argument("--project", help="本地 Python 项目目录，/project 自动追踪源码和依赖")
-    parser.add_argument("--h10", help="EvoBot-H10 项目根目录，使用 /h10 仅在本地分析结果表")
+    for adapter in BUILTINS:
+        parser.add_argument("--" + adapter.key, help=adapter.cli_help)
     parser.add_argument("--metrics", help="仅本地分析 YOLO 或强化学习 CSV")
     parser.add_argument("--sim2real", help="仅本地分析仿真和实机对照 JSON")
     parser.add_argument("--mcp", help="显式启用可信的本地 MCP 工具配置 JSON")
@@ -55,15 +57,16 @@ def parse(args=None):
     parser.add_argument("--save-history", action="store_true", help="在 SQLite 中保存问答")
     parser.add_argument("--stateless", action="store_true", help="只在内存中保存数据")
     opts = parser.parse_args(args)
+    roots = [getattr(opts, adapter.key) for adapter in BUILTINS]
     if opts.json and not opts.eval:
         raise ChatError("--json 仅用于 --eval 离线验收。")
     if opts.eval and (opts.can or opts.save_history or any(value is not None for value in (
             opts.ask, opts.robot, opts.snapshot, opts.training, opts.logs, opts.log_file, opts.service,
             opts.telemetry, opts.telemetry_file, opts.topic, opts.provider, opts.model, opts.base_url,
-            opts.metrics, opts.sim2real, opts.mcp, opts.h10, opts.project))):
+            opts.metrics, opts.sim2real, opts.mcp, *roots, opts.project))):
         raise ChatError("--eval 只运行内置样例。检查自己的数据请指定数据源并使用 --stateless --ask。")
     opts.topic = opts.topic or "/imu/data"
-    if any(v is not None and not v.strip() for v in (opts.training, opts.metrics, opts.sim2real, opts.mcp, opts.h10, opts.project)):
+    if any(v is not None and not v.strip() for v in (opts.training, opts.metrics, opts.sim2real, opts.mcp, *roots, opts.project)):
         raise ChatError("数据文件和 MCP 配置路径不能为空。")
     if opts.mcp and opts.key:
         raise ChatError("管理凭据时请不要启用 MCP。")
@@ -78,7 +81,7 @@ def parse(args=None):
         raise ChatError("思考、价格和预算选项需要先用 --live 选择一个 API。")
     test_root = Path(__file__).resolve().parents[1] / "tests"
     for path in (opts.snapshot, opts.training, opts.log_file, opts.telemetry_file, opts.metrics,
-                 opts.sim2real, opts.mcp, opts.h10, opts.project):
+                 opts.sim2real, opts.mcp, *roots, opts.project):
         if not path:
             continue
         try:
@@ -148,12 +151,12 @@ def main(args=None):
 
 
 def chat(opts, client, store):
-    from .h10 import local_root
     from .memory import DEFAULT_DB
     from .session import Session
+    roots = {a.root_attr: getattr(opts, a.key) or a.local_root() for a in BUILTINS}
     session = Session(client, source=opts.robot, path=opts.snapshot, training=opts.training,
                       metrics=opts.metrics, sim2real=opts.sim2real, mcp=opts.mcp,
-                      sources=opts.sources, h10_root=opts.h10 or local_root(), project_root=opts.project,
+                      sources=opts.sources, project_root=opts.project, adapters=BUILTINS, **roots,
                       db=":memory:" if opts.stateless else DEFAULT_DB, save_history=opts.save_history, store=store)
     try:
         if opts.changes and opts.provider != "menu":

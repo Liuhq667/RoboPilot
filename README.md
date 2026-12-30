@@ -36,12 +36,6 @@ py -3.14 -m venv .venv
 
 训练摘要、曲线与仿真对照只在本机分析，结果不进入聊天历史或归档。接入 [EvoBot-H10](docs/H10.md) 后，用 `/h10` 在本机分析训练与评测结果，`/h10 list` 查看实验列表。
 
-## 跟着源码学
-
-聊天框输入 `/learn` 查看目录，`/learn 1` 从第一章开始，`/learn next` 继续。课程常驻本机，无需模型。也可直接阅读 [API 与执行循环](docs/LEARN_01.md)、[规划与记忆](docs/LEARN_06.md)、[工具与训练](docs/LEARN_11.md)、[部署与复盘](docs/LEARN_16.md)。
-
-在项目根目录运行 `.venv/bin/python -B -m tools.build_course` 可生成本地阅读页 `dist/RoboPilot-Guide.html`，带目录、搜索和源码链接。
-
 ## 在线模型（可选）
 
 Ubuntu 直接运行 `./robopilot-ubuntu.sh`，Windows 双击 `RoboPilot-Online.cmd`。可在“管理 API”中添加或删除连接。普通在线提问会将问题、相关上下文和允许的工具结果发给所选服务商，可能产生费用。请勿粘贴密钥或私人数据。

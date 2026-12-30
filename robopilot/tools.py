@@ -20,6 +20,7 @@ class Tool:
     description: str
     parameters: dict
     parallel: bool = False
+    accepts: Callable | None = None
 
     def schema(self, name):
         return {"type": "function", "function": {
@@ -91,6 +92,8 @@ def validate(calls, tools, remaining, safe):
                 if (not safe(value) or not value.strip() or len(value) > spec.get("maxLength", 512)
                         or ("enum" in spec and value not in spec["enum"])):
                     raise ValueError
+            if tools[name].accepts and not tools[name].accepts(**args):
+                raise ValueError
             ids.add(cid)
             checked.append((cid, name, args))
     except (KeyError, TypeError, ValueError, RecursionError):

@@ -1,4 +1,3 @@
-from .tools import Tool
 from .transport import ChatError
 from .rl_signals import ALGORITHMS, DIRECT, PACKAGES
 from .project_scan import FEATURES
@@ -107,7 +106,7 @@ def module_index(scan):
         p not in scan.primary,
         not any(s.category in ("algorithm", "framework") for s in scan.modules[p].signals),
         not scan.modules[p].signals, not scan.modules[p].features))
-    identifiers = {path: f"M{number}" for number, path in enumerate(candidates[:40], 1)}
+    identifiers = {path: f"M{number}" for number, path in enumerate(candidates, 1)}
     facts = {}
     for path, code in identifiers.items():
         unit = scan.modules[path]
@@ -118,30 +117,6 @@ def module_index(scan):
             "范围": ("入口关联" if path in scan.primary else "其他模块") if scan.primary else "入口未知",
             "线索": [EVIDENCE[s.strength] + " " + s.label for _, s in _ranked((path, s) for s in unit.signals)],
             "操作特征": list(unit.features),
-            "引用": [identifiers[link] for link in unit.links if link in identifiers][:12],
+            "引用": [identifiers[link] for link in unit.links if link in identifiers],
         }
     return facts, identifiers
-
-
-def preview(facts):
-    lines = ["### 在线复核预览 · 未联网",
-             "下列是本次可提供的全部项目特征。模型先收到编号、范围和线索，可按编号查询操作特征与引用。"
-             "输入 /project ai 才会重新核对项目并请求在线模型，可能计费。"]
-    for code, item in facts.items():
-        row = [item["范围"], *item["线索"], *item["操作特征"]]
-        if item["引用"]:
-            row.append("引用 " + "、".join(item["引用"]))
-        lines.append(f"- **{code}**　" + " · ".join(row))
-    return "\n\n".join(lines[:2]) + "\n\n" + "\n".join(lines[2:])
-
-
-def model_review(facts):
-    overview = [" ".join([code, item["范围"], *item["线索"]]) for code, item in facts.items()]
-    question = ("分析 Python 项目中的强化学习框架、算法、仿真环境和数值库。"
-                "以下仅为本机静态分析产生的匿名模块索引。按需用 inspect_module 查询操作和引用，"
-                "主动追踪关联模块。简短中文回答，引用模块编号，区分调用、导入和推断，"
-                "其他模块、未确认调用、未关联的实现特征、依赖声明不能作为入口结论。静态分析无法确认实际执行分支。\n"
-                + "\n".join(overview))
-    tools = {"inspect_module": Tool(lambda module: facts[module], "查看一个匿名模块的操作特征和引用编号",
-                                   {"module": {"type": "string", "enum": list(facts)}})}
-    return question, tools

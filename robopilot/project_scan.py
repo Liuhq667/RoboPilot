@@ -8,6 +8,7 @@ import tomllib
 import warnings
 
 from . import project_files
+from .project_flow import Flow, Resolver, Symbol
 from .rl_signals import DIRECT, PACKAGES, Signal, analyze
 
 
@@ -75,6 +76,7 @@ def _declarations(path, text):
 
 @dataclass(slots=True)
 class Block:
+    flow: Flow = field(default_factory=Flow)
     signals: list[Signal] = field(default_factory=list)
     edges: set[tuple[str, str]] = field(default_factory=set)
     models: set[str] = field(default_factory=set)
@@ -118,6 +120,16 @@ FEATURES = {
 
 
 class _RuntimeBranches(ast.NodeTransformer):
+    def visit_FunctionDef(self, node):
+        self.generic_visit(node)
+        for index, child in enumerate(node.body):
+            if isinstance(child, (ast.Return, ast.Raise)):
+                del node.body[index + 1:]
+                break
+        return node
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
     def visit_If(self, node):
         self.generic_visit(node)
         condition = node.test
@@ -246,6 +258,7 @@ def _module(path, text, files, local):
 
     for scope, item in _scopes(tree):
         block = blocks[scope]
+        block.flow.record(item)
         if isinstance(item, (ast.Import, ast.ImportFrom, ast.Call, ast.Assign, ast.AugAssign, ast.AnnAssign)):
             owners[item.lineno] = scope
         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -266,6 +279,8 @@ def _module(path, text, files, local):
             for alias in item.names:
                 full = ".".join(filter(None, [item.module, alias.name]))
                 target = connect(block, full, item.level)
+                if item.level and not (target or parent):
+                    continue
                 member = "" if target else alias.name if parent else full
                 bindings[scope][alias.asname or alias.name] = (target or parent, member)
         elif isinstance(item, ast.Call):
@@ -294,7 +309,7 @@ def _module(path, text, files, local):
         prefix, _, member = fn.rpartition(".")
         if prefix in ("self", "cls") and prefix in shadowed[scope] and "." in scope:
             fn = scope.rsplit(".", 1)[0] + "." + member
-        elif fn.partition(".")[0] in shadowed[scope]:
+        elif fn.partition(".")[0] in shadowed[scope] or fn.partition(".")[0] in values[scope]:
             continue
         if f"{scope}.{fn}" in blocks:
             fn = f"{scope}.{fn}"
@@ -324,6 +339,10 @@ def _module(path, text, files, local):
             if index < len(item.args):
                 launch(scope, item.args[index], mode)
 
+    for scope, imports in bindings.items():
+        for key, (target, name) in imports.items():
+            if target or name.partition(".")[0] not in local:
+                blocks[scope].flow.imports[key] = Symbol(target or "", name)
     for signal in analyze(tree, local):
         blocks[owners.get(signal.line, "")].signals.append(signal)
     return dict(blocks)
@@ -343,6 +362,7 @@ def _resolve(report, parsed, scripts, check):
             seeds = [p for p, blocks in parsed.items() if "/" not in p and blocks[""].edges]
     queue = deque((p, fn, "") for p in seeds for fn in sorted(scripts.get(p) or {"@main"}))
     seen = defaultdict(set)
+    resolver = Resolver(parsed, check)
     while queue:
         check()
         path, scope, parent = queue.popleft()
@@ -353,16 +373,22 @@ def _resolve(report, parsed, scripts, check):
         if scope:
             queue.append((path, "", path))
         if scope in parsed[path]:
-            for child, name in sorted(parsed[path][scope].edges):
+            edges = parsed[path][scope].edges.union(resolver.follow(path, scope))
+            for child, name in sorted(edges):
                 queue.append((child, name, path))
 
+    report.index.limited |= resolver.limited
     for path, blocks in parsed.items():
         check()
         active = seen.get(path, {""})
         signals, links, models, features = [], set(), set(), set()
         for scope, block in blocks.items():
             if scope in active:
+                here = Symbol(path, scope)
+                extra = resolver.signals.get(here, set()).difference(block.signals)
                 signals.extend(block.signals)
+                signals.extend(sorted(extra, key=lambda s: (s.line, s.category, s.label)))
+                links.update(t.path for t in resolver.links.get(here, ()) if t.path != path)
                 links.update(child for child, _ in block.edges if child != path)
                 models.update(block.models)
                 features.update(block.features)
@@ -423,12 +449,14 @@ def explore(root, trace=lambda text: None, check=lambda: None, *, cache=None):
     if previous and len(previous) == reused == len(current):
         report.modules = cache["resolved"].copy()
         report.primary = cache["primary"].copy()
+        report.index.limited |= cache["limited"]
     else:
         _resolve(report, parsed, scripts, check)
     trace(f"交叉核对 · {len(report.modules)} 份 Python 源码，{len(report.primary)} 个入口及关联模块")
     if cache is not None:
         trace(f"内容核验 · 复用 {reused} 份未变的解析结果，新解析 {len(current) - reused} 份")
-        cache.update(scope=scope, modules=current, resolved=report.modules.copy(), primary=report.primary.copy())
+        cache.update(scope=scope, modules=current, resolved=report.modules.copy(),
+                     primary=report.primary.copy(), limited=report.index.limited)
     return report
 
 

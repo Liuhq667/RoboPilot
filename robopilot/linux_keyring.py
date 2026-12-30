@@ -29,9 +29,9 @@ def credential(target, action="read", key=None):
     if result.returncode != 0:
         raise ChatError("系统密钥环不可用，请解锁默认密钥环并重试。")
     if action == "read" and result.stdout:
-        from .providers import _validate
+        from .credentials import validate_key
         try:
-            return _validate(result.stdout.decode("ascii"))
+            return validate_key(result.stdout.decode("ascii"))
         except (UnicodeError, ChatError):
             raise ChatError("系统密钥环中的凭据格式无效，请在管理 API 中重新添加。") from None
     return None

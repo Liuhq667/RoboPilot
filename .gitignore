@@ -54,3 +54,12 @@ wandb/
 *.csv
 !tests/fixtures/ppo.csv
 !tests/fixtures/yolo.csv
+
+/docs/LEARN_*.md
+/docs/AGENT.md
+/docs/WALKTHROUGH.md
+/robopilot/lessons.py
+/tests/test_lessons.py
+/tools/build_course.py
+/tools/course.html
+/RoboPilot-Guide*.html

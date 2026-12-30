@@ -24,6 +24,7 @@ CREDENTIAL = re.compile(
 def check_files(files):
     fixtures = sha256()
     for name, data in sorted(files.items()):
+        package.check_public(name, data)
         if CREDENTIAL.search(data) or b"\0" in data:
             raise ValueError("发现疑似凭据或二进制内容，停止发布。")
         if name.startswith("tests/fixtures/"):

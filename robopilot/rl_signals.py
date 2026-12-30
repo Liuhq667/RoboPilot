@@ -156,6 +156,18 @@ def _surrogate(assignments, minima):
                         return Signal("algorithm", "PPO", call.lineno, "pattern")
 
 
+def package_signals(name, line, strength):
+    pieces = name.split(".")
+    for length in (3, 2, 1):
+        if package := PACKAGES.get(".".join(pieces[:length])):
+            yield Signal(*package, line, strength)
+            if package[0] == "framework" and pieces[-1] in ALGORITHMS:
+                yield Signal("algorithm", ALGORITHMS[pieces[-1]], line, strength)
+            break
+    if name in DIRECT:
+        yield Signal("algorithm", DIRECT[name], line, strength)
+
+
 class _Visitor(ast.NodeVisitor):
     def __init__(self, local=()):
         self.local = local
@@ -166,18 +178,9 @@ class _Visitor(ast.NodeVisitor):
         self.signals.setdefault((category, label, strength, line), Signal(category, label, line, strength))
 
     def record(self, name, line, strength):
-        pieces = name.split(".")
-        if pieces[0] in self.local:
-            return
-        for length in (3, 2, 1):
-            package = PACKAGES.get(".".join(pieces[:length]))
-            if package:
-                self.emit(*package, line, strength)
-                if package[0] == "framework" and pieces[-1] in ALGORITHMS:
-                    self.emit("algorithm", ALGORITHMS[pieces[-1]], line, strength)
-                break
-        if name in DIRECT:
-            self.emit("algorithm", DIRECT[name], line, strength)
+        if name.partition(".")[0] not in self.local:
+            for signal in package_signals(name, line, strength):
+                self.emit(signal.category, signal.label, line, strength)
 
     def resolve(self, node):
         names = []

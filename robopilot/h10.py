@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import tomllib
 
+from .adapters import Adapter
 from .metrics import _metric
 from .privacy import read_local
 
@@ -311,3 +312,11 @@ def render(result):
     if records and "仿真结果" in result["来源"]:
         lines.append(LIMIT + " 用 /h10 list 查看记录编号。")
     return "\n\n".join(lines)
+
+
+ADAPTER = Adapter(
+    "h10", "EvoBot-H10", LABEL, "- H10 实验记录　/h10　/h10 list　/h10 编号，仅在本地检查",
+    "EvoBot-H10 项目根目录，使用 /h10 仅在本地分析结果表",
+    query, lambda root, selector: inspect(root, selector), render, lambda: local_root(),
+    {"skip": "本题未读取 H10 实验数据，未发送在线请求。",
+     "info": "未读取实验记录，未联网。用 /project 加目录检查源码，或用 /h10 help 查看本地实验命令。"})

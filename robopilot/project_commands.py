@@ -11,6 +11,7 @@ class Request:
     action: str
     path: str = ""
     temporary: bool = False
+    page: int = 1
 
 
 RL = re.compile(r"强化学习|(?<![a-z0-9])(?:rl|mujoco|ars|rllib|sb3|gymnasium)(?![a-z0-9])", re.I)
@@ -25,6 +26,9 @@ def query(text):
     op = pieces[0].lower() if pieces else ""
     rest = pieces[1].strip() if len(pieces) == 2 else ""
     if op == "/project":
+        if match := re.fullmatch(r"preview\s+(.+)", rest, re.I):
+            page = match[1]
+            return Request("preview", page=int(page) if re.fullmatch("[0-9]{1,4}", page) else 0)
         if rest.lower() in ("ai", "env", "help", "preview"):
             return Request(rest.lower())
         if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in ("'", '"'):
@@ -75,13 +79,14 @@ def plan(request):
 
 def execute(session, request, emit):
     from . import project_scan, project_report, rl_environment
+    from .project_review import Catalog
 
     session.last, session.events = None, []
     if request.action == "skip":
         return "未读取项目、训练数据或发送在线请求。"
     if request.action == "help":
         return ("用 /project 绝对路径 选择项目并分析，路径可含空格。/project 重新扫描，/project env 核对环境。"
-                "/project preview 在本机预览可发送的技术特征。仅 /project ai 请求在线模型分析，可能计费。")
+                "/project preview 在本机预览可发送的技术特征，追加页码翻页。仅 /project ai 请求在线模型分析，可能计费。")
     if request.path and not request.temporary:
         session.project_root = request.path
     root = request.path if request.temporary else session.project_root
@@ -131,21 +136,21 @@ def execute(session, request, emit):
             sections.insert(0, "没有足够的源码特征，未发送在线请求。")
         else:
             facts, ids = project_report.module_index(scan)
+            catalog = Catalog(facts)
             if request.action == "preview":
-                answer = project_report.preview(facts)
+                answer = catalog.preview(request.page)
                 if not session.safe(answer):
                     raise ChatError("预览包含敏感字段，已拦截。")
                 session.last = dict(result, answer=answer)
                 return answer
-            question, tools = project_report.model_review(facts)
+            question, tools = catalog.request()
             trace("在线复核 · 仅发送匿名模块关系与技术标签")
             review = session.review_modules(question, tools, trace)
-            seen = {path: code for path, code in ids.items() if re.search(r"\b" + code + r"\b", review["answer"])}
-            legend = "　".join(f"{code} `{path}`" for path, code in seen.items())
-            sections.insert(0, "### 在线模型分析 · 仅提供匿名特征\n\n" + review["answer"] + "\n\n" + legend)
+            sections.insert(0, catalog.verified(review, ids))
             evidence.update(review["evidence"])
-            if review["evidence"]:
-                checklist["inspect_module"]["进度"] = "已取证"
+            for (name, _), data in review["evidence"].items():
+                step = checklist.setdefault(name, {"目标": tools[name].description})
+                step["进度"] = "证据不足" if "错误" in data else "已取证"
             result.update(online=True, calls=1 + review["calls"], rounds=review["rounds"])
     session._check_cancel()
     answer = "\n\n".join(sections)

@@ -23,11 +23,18 @@ robopilot-pi.sh
 robopilot-ubuntu.sh
 robopilot/__init__.py
 robopilot/__main__.py
+robopilot/adapters.py
+robopilot/agent_runtime.py
+robopilot/commands.py
+robopilot/credentials.py
+robopilot/integrations.py
+robopilot/project_flow.py
+robopilot/project_review.py
+robopilot/request_policy.py
 robopilot/catalog.py
 robopilot/chooser.py
 robopilot/graph.py
 robopilot/knowledge.py
-robopilot/lessons.py
 robopilot/memory.py
 robopilot/mcp_bridge.py
 robopilot/metrics.py
@@ -91,12 +98,14 @@ tests/test_facts.py
 tests/test_mcp_bridge.py
 tests/test_metrics.py
 tests/test_h10.py
+tests/test_boundaries.py
+tests/test_project_flow.py
+tests/test_verified_review.py
 tests/test_rl_environment.py
 tests/test_rl_signals.py
 tests/test_project_files.py
 tests/test_project_scan.py
 tests/test_project_review.py
-tests/test_lessons.py
 tests/test_h10_evaluation.py
 tests/test_h10_search.py
 tests/test_planning.py
@@ -143,16 +152,11 @@ tests/fixtures/training.json
 tests/fixtures/training_comparison.json
 tests/fixtures/yolo.csv
 docs/DEPLOY.md
-docs/AGENT.md
 docs/KNOWLEDGE.md
 docs/MCP.md
 docs/METRICS.md
 docs/H10.md
 docs/PROJECTS.md
-docs/LEARN_01.md
-docs/LEARN_06.md
-docs/LEARN_11.md
-docs/LEARN_16.md
 docs/SIM2REAL.md
 docs/LOCOMOTION.md
 docs/MODELS.md
@@ -164,7 +168,6 @@ docs/TESTING.md
 docs/PERFORMANCE.md
 docs/USAGE.md
 docs/UBUNTU_VALIDATION.md
-docs/WALKTHROUGH.md
 docs/chooser.svg
 docs/home.svg
 docs/diagnosis.svg
@@ -172,8 +175,6 @@ docs/picker.svg
 docs/settings.svg
 tools/package_source.py
 tools/verify_release.py
-tools/build_course.py
-tools/course.html
 """.split()
 SCOPES = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -202,6 +203,19 @@ def clean_python(source, filename):
     return code
 
 
+LOCAL_FILE = re.compile(
+    r"(?i)(?:^|/)(?:learn_.*\.md|walkthrough\.md|agent\.md|(?:test_)?lessons\.py|build_course\.py|"
+    r"course\.html|robopilot-guide.*\.html)$"
+)
+LOCAL_CONTENT = re.compile(r"(?m)^#{1,3} (?:第[一二三四五六七八九十]+课|第 [0-9]+ 章)".encode())
+
+
+def check_public(name, data):
+    if (LOCAL_FILE.search(name) or name.startswith("dist/") or LOCAL_CONTENT.search(data)
+            or name.lower().endswith(".html") and b"data-robopilot-course" in data):
+        raise ValueError("本地学习资料与生成物不能发布。")
+
+
 def prepare(name):
     path = ROOT / name
     if not path.is_file() or path.resolve() != path or not path.is_relative_to(ROOT) or ".." in path.parts:
@@ -217,7 +231,9 @@ def prepare(name):
         source = re.sub(r"(?m)^[ \t]+$", "", source)
     if re.search(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{16,}", source):
         raise ValueError(f"文件可能包含凭据，已停止打包。请检查 {name}")
-    return source.encode("utf-8")
+    data = source.encode("utf-8")
+    check_public(name, data)
+    return data
 
 
 def retire_older(folder, version):
